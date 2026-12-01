@@ -93,7 +93,7 @@ def generate(seed: int = 42, up_to: date | None = None) -> list[Transaction]:
         if month % 3 == 1:
             txs.append(Transaction(
                 _d(year, month, 15), None, -390.0, "EUR",
-                "Bundeskasse", "", "BUKA HALLE DARLEHEN 55201101303",
+                "Bundeskasse", "", "BUKA HALLE DARLEHEN 12345678901",
                 "Lastschrift", "sample"))
 
         # --- Fixkosten (monatlich, gleicher Betrag) ---
@@ -132,6 +132,15 @@ def generate(seed: int = 42, up_to: date | None = None) -> list[Transaction]:
             txs.append(Transaction(
                 _d(year, month, rng.randint(1, 28)), None, _amt(base, spread, rng),
                 "EUR", name, "", zweck, "Kartenzahlung", "sample"))
+
+        # Bargeld: ein bis zwei Abhebungen am Automaten
+        for _ in range(rng.randint(1, 2)):
+            automat = rng.choice(("TRANSACT 22207682 BERLIN 27",
+                                  "Berliner Sparkasse GA 4711"))
+            txs.append(Transaction(
+                _d(year, month, rng.randint(1, 28)), None,
+                -float(rng.choice((20, 50, 50, 100))), "EUR",
+                automat, "", "Bargeldauszahlung", "Kartenzahlung", "sample"))
 
         # Reisen: nicht jeden Monat
         if rng.random() < 0.5:

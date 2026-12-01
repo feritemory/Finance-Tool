@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .categories import is_saving
+from .categories import auto_fix, is_internal, is_saving
 from .merchants import clean_name, merchant_key
 
 
@@ -15,14 +15,17 @@ from .merchants import clean_name, merchant_key
 # Geld raus = Ausgabe) – nicht an der Kategorie. So zählen auch Erstattungen,
 # Rückzahlungen von Freunden usw. korrekt als Eingang. Ausgenommen sind
 # Überträge auf eigene Sparkonten (Kategorie-Typ "sparen"), die separat als
-# "Sparen" ausgewiesen werden und keine echten Ausgaben sind.
+# "Sparen" ausgewiesen werden und keine echten Ausgaben sind, sowie
+# Umbuchungen zwischen eigenen Konten (Typ "intern", z. B. Tagesgeld), die in
+# keiner Kennzahl auftauchen.
 # ---------------------------------------------------------------------------
 
 def _masks(df: pd.DataFrame):
     """(is_saving, is_income, is_expense) als boolesche Series."""
-    sav = df["category"].map(is_saving)
-    inc = (~sav) & (df["amount"] > 0)
-    exp = (~sav) & (df["amount"] < 0)
+    sav = df["category"].map(is_saving).astype(bool)
+    intern = df["category"].map(is_internal).astype(bool)
+    inc = (~sav) & (~intern) & (df["amount"] > 0)
+    exp = (~sav) & (~intern) & (df["amount"] < 0)
     return sav, inc, exp
 
 
@@ -35,7 +38,7 @@ def summary(df: pd.DataFrame) -> dict:
     einnahmen = df.loc[inc, "amount"].sum()
     ausgaben = -df.loc[exp, "amount"].sum()          # positiv machen
     sparen = -df.loc[sav, "amount"].sum()            # netto auf Sparkonten
-    saldo = df["amount"].sum()
+    saldo = einnahmen - ausgaben - sparen            # ohne Umbuchungen
     sparquote = (sparen / einnahmen * 100) if einnahmen > 0 else 0.0
     return {
         "einnahmen": float(einnahmen),
@@ -188,7 +191,8 @@ def detect_recurring(df: pd.DataFrame, min_months: int = 3,
     if df.empty:
         return empty
 
-    sub = df[df["amount"] < 0].copy()          # nur Abflüsse
+    # Nur Abflüsse; Umbuchungen auf eigene Konten sind nie Fixkosten.
+    sub = df[(df["amount"] < 0) & ~df["category"].map(is_internal).astype(bool)].copy()
     if sub.empty:
         return empty
 
@@ -252,6 +256,9 @@ def detect_recurring(df: pd.DataFrame, min_months: int = 3,
     # 2) Heuristik für alle übrigen Empfänger.
     for (key, _amt), grp in sub.groupby(["key", "amt_round"]):
         if key in manuell_aus or key in manuell_ein or key in frequent:
+            continue
+        # Kategorien wie Bargeld schlägt die Automatik nie vor (nur per Häkchen).
+        if not auto_fix(grp["category"].mode().iat[0]):
             continue
         months = grp["ym"].nunique()
         if months < min_months:

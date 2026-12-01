@@ -22,9 +22,17 @@ den Rechner nie.
    geschützt“. Auf **Weitere Informationen → Trotzdem ausführen** klicken.
 4. Starten über das **Startmenü** oder die **Desktop-Verknüpfung**.
 
-Installiert wird nach `%LOCALAPPDATA%\Programs\Finance-Tool`. Ein neuerer
-Installer aktualisiert das Programm einfach; deine Daten bleiben erhalten.
+Installiert wird nach `%LOCALAPPDATA%\Programs\Finance-Tool`.
 **Deinstallieren:** Windows-Einstellungen → Apps → Finance-Tool.
+
+### Update auf eine neue Version
+
+Einfach den neuen Installer ausführen – **ohne** vorher zu deinstallieren. Deine
+Umsätze, Korrekturen, gelernten Händler, Fixkosten-Häkchen, eigenen Konten und
+deine Regeldatei bleiben erhalten (sie liegen getrennt vom Programm in
+`%APPDATA%\Finance-Tool`). Bringt eine neue Version Änderungen am Datenbestand
+mit (z. B. die Kategorie *Bargeld* in 2.1), legt das Programm beim ersten Start
+vorher automatisch eine Sicherung an (`finance.db.vor-update-<n>.bak`).
 
 ### Daten aus der früheren Version übernehmen
 
@@ -43,7 +51,7 @@ und deine Fixkosten-Häkchen; die aktuelle Datenbank wird vorher gesichert.
 | **Fixkosten** | Wiederkehrende Zahlungen mit Rhythmus (monatlich, vierteljährlich …), umgerechnet auf einen Monatsbetrag; feste Sparbeträge getrennt. |
 | **Transaktionen** | Alle Umsätze, durchsuch- und sortierbar. Kategorie per Klick ändern, Fixkosten per Häkchen. |
 | **Import** | CSV-/CAMT-Dateien per Drag & Drop oder Dateiauswahl; optional automatischer Abruf per PSD2. |
-| **Einstellungen** | Lernendes Modell trainieren, Regeln bearbeiten, Demo-Daten, Export für Excel, Datenbank übernehmen. |
+| **Einstellungen** | Eigene Konten (z. B. Tagesgeld) hinterlegen, lernendes Modell trainieren, Regeln bearbeiten, Demo-Daten, Export für Excel, Datenbank übernehmen. |
 
 Links in der Seitenleiste filterst du nach **Jahr, Monat und Kategorie** – das
 gilt für alle Bereiche. Mit **Strg+1 … Strg+5** wechselst du die Bereiche.
@@ -52,9 +60,10 @@ gilt für alle Bereiche. Mit **Strg+1 … Strg+5** wechselst du die Bereiche.
 
 Ausgaben: Lebensmittel · Auswärts Essen und Trinken · Shoppen · Freizeit ·
 Reisen · Wohnkosten inkl. Internet und Handykosten · Sport ·
-**Bafög-Rückzahlung** · Sonstiges
+**Bafög-Rückzahlung** · **Bargeld** · Sonstiges
 Einnahmen: Gehalt · Sonstige Einnahmen
 Sparen: Überweisung an Sparkonten (Trade Republic & Revolut)
+Weder noch: **Umbuchung (eigene Konten)** – siehe unten
 
 Einnahme oder Ausgabe richtet sich nach dem **Vorzeichen**: Eine Erstattung
 oder Rückzahlung von Freunden zählt als *Sonstige Einnahme*, nicht als
@@ -73,9 +82,30 @@ abgestimmt:
   erkannt, auch wenn im Text nur „Dauerauftrag“ steht.
 - Durch Zeilenumbruch zerrissene Wörter („Urban Sp orts“) werden zusammengesetzt.
 
+### Bargeld
+
+Abhebungen am Geldautomaten landen in der Kategorie **Bargeld** – erkannt am
+Automatenbetreiber im Empfänger oder Verwendungszweck („TRANSACT …“,
+„Sparkasse“, „Volksbank“, „Geldautomat“). Bargeld zählt als Ausgabe, wird aber
+nie automatisch als Fixkosten vorgeschlagen. Wird etwas falsch erkannt, die
+Kategorie unter *Transaktionen* ändern – das Programm merkt es sich.
+
+### Eigene Konten (z. B. Tagesgeld)
+
+Überweisungen zwischen deinen eigenen Konten sind weder Einnahme noch Ausgabe.
+Unter **Einstellungen → Eigene Konten** die IBAN eintragen und auf **Konto
+hinzufügen** klicken: Alle bisherigen und künftigen Buchungen von und an dieses
+Konto werden zur *Umbuchung (eigene Konten)* und tauchen in keiner Summe und
+keinem Diagramm auf. Die IBAN wird nur lokal gespeichert. *Entfernen* macht das
+rückgängig.
+
+(Trade Republic und Revolut bleiben davon unberührt und zählen weiterhin als
+*Sparen*.)
+
 ### Kategorisierung, die mitlernt
 
-Die Zuordnung läuft in drei Stufen: **1.** deine eigenen Korrekturen →
+Die Zuordnung läuft in drei Stufen (nach den eigenen Konten, die immer
+Vorrang haben): **1.** deine eigenen Korrekturen →
 **2.** Stichwort-Regeln → **3.** ein lokales Lernmodell (nur bei hoher
 Sicherheit). Änderst du unter *Transaktionen* eine Kategorie, merkt sich das
 Programm den Händler und ordnet **alle weiteren und künftigen** Buchungen
@@ -102,7 +132,7 @@ In `%APPDATA%\Finance-Tool` (Einstellungen → *Datenordner öffnen*):
 
 | Datei | Inhalt |
 |---|---|
-| `finance.db` | alle Umsätze, gelernte Regeln, Fixkosten-Entscheidungen |
+| `finance.db` | alle Umsätze, gelernte Regeln, Fixkosten-Entscheidungen, eigene Konten |
 | `rules.yaml` | deine Stichwort-Regeln (bearbeitbar) |
 | `model.pkl` | das trainierte Lernmodell |
 
@@ -146,7 +176,8 @@ Finance-Tool/
 │   ├── importer.py           # CSV-/CAMT-Import (Consorsbank)
 │   ├── categorize.py         # Regeln + gelernte Händler + Lernmodell
 │   ├── analytics.py          # Auswertungen, Fixkosten-Erkennung
-│   ├── storage.py            # SQLite-Datenbank
+│   ├── storage.py            # SQLite-Datenbank (inkl. Migration bei Updates)
+│   ├── iban.py               # IBAN prüfen und formatieren
 │   ├── ml.py                 # lokales Lernmodell (scikit-learn)
 │   └── paths.py              # Speicherorte (%APPDATA%, Programmdateien)
 ├── config/rules.yaml         # mitgelieferte Standard-Regeln

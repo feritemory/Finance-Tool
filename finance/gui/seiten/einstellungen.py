@@ -6,8 +6,9 @@ import os
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QMessageBox,
-                               QPushButton, QSlider, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLineEdit,
+                               QMessageBox, QPushButton, QSlider, QVBoxLayout,
+                               QWidget)
 
 from ... import __version__, paths, service
 from ...ml import DEFAULT_THRESHOLD
@@ -59,6 +60,24 @@ class Einstellungen(Seite):
             lambda: self._aktion(service.modell_loeschen, self.b_modell_weg))
         k.v.addLayout(_reihe(self.b_trainieren, self.b_modell_weg))
         self.hinzufuegen(k)
+
+        # --- Eigene Konten (Umbuchungen) -----------------------------------
+        k = Karte("Eigene Konten")
+        k.add(label("Überweisungen von und an deine eigenen Konten – z. B. dein "
+                    "Tagesgeldkonto – sind Umbuchungen: Sie zählen weder als Einnahme "
+                    "noch als Ausgabe. Gilt rückwirkend für alle Buchungen. Die IBAN "
+                    "wird nur auf diesem PC gespeichert.", "Hinweis", umbruch=True))
+        self.konten_liste = QVBoxLayout()
+        self.konten_liste.setSpacing(4)
+        k.v.addLayout(self.konten_liste)
+        self.iban_feld = QLineEdit()
+        self.iban_feld.setPlaceholderText("IBAN, z. B. DE12 3456 7890 1234 5678 90")
+        self.iban_feld.setFixedWidth(330)
+        self.iban_feld.returnPressed.connect(self._konto_hinzufuegen)
+        self.b_konto = _knopf("Konto hinzufügen", "Primaer")
+        self.b_konto.clicked.connect(self._konto_hinzufuegen)
+        k.v.addLayout(_reihe(self.iban_feld, self.b_konto))
+        self.hinzufuegen(k, 20)
 
         raster = QGridLayout()
         raster.setHorizontalSpacing(20)
@@ -149,6 +168,51 @@ class Einstellungen(Seite):
             f"<b>{m['demo_anzahl']}</b>")
         self.ueber.setText(f"Finance-Tool {__version__} · Daten liegen in "
                            f"<code>{m['datenordner']}</code>")
+        self._konten_anzeigen()
+
+    def _konten_anzeigen(self) -> None:
+        while self.konten_liste.count():
+            eintrag = self.konten_liste.takeAt(0)
+            w = eintrag.widget()
+            if w is None and eintrag.layout() is not None:
+                while eintrag.layout().count():
+                    kind = eintrag.layout().takeAt(0).widget()
+                    if kind is not None:
+                        kind.deleteLater()
+            elif w is not None:
+                w.deleteLater()
+        konten = service.eigene_konten()
+        if not konten:
+            self.konten_liste.addWidget(
+                label("Noch kein eigenes Konto hinterlegt.", "Hinweis"))
+            return
+        for k in konten:
+            n = k["buchungen"]
+            text = label(f"<b>{k['anzeige']}</b> · {n} "
+                         f"{'Buchung' if n == 1 else 'Buchungen'}", "Hinweis")
+            weg = _knopf("Entfernen", "Link")
+            weg.setToolTip("Buchungen dieses Kontos wieder als Einnahme/Ausgabe zählen")
+            weg.clicked.connect(lambda _=False, iban=k["iban"], b=weg: self._aktion(
+                lambda: service.eigenes_konto_entfernen(iban), b))
+            zeile = QHBoxLayout()
+            zeile.setSpacing(12)
+            zeile.addWidget(text)
+            zeile.addWidget(weg)
+            zeile.addStretch(1)
+            self.konten_liste.addLayout(zeile)
+
+    def _konto_hinzufuegen(self) -> None:
+        iban = self.iban_feld.text().strip()
+        if not iban:
+            self.iban_feld.setFocus()
+            return
+
+        def fertig(meldung: str) -> None:
+            self.iban_feld.clear()
+            self._fertig(meldung)
+
+        im_hintergrund(service.eigenes_konto_hinzufuegen, iban, knopf=self.b_konto,
+                       fertig=fertig, fehler=lambda t: self.zustand.melden(t, True))
 
     # ------------------------------------------------------------------
     def _fragen(self, frage: str, gefahr: bool = False) -> bool:

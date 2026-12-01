@@ -1,12 +1,18 @@
 # Regeln zur automatischen Kategorisierung.
 #
 # Für jede Kategorie eine Liste von Stichwörtern (Kleinschreibung). Ein Umsatz
-# wird der ersten Kategorie zugeordnet, deren Stichwort im Empfänger-Namen,
-# Verwendungszweck oder Buchungstext vorkommt.
+# wird einer Kategorie zugeordnet, wenn eines ihrer Stichwörter im
+# Empfänger-Namen, Verwendungszweck, Buchungstext, in der IBAN oder BIC vorkommt.
 #
-# Reihenfolge = Priorität (Einnahmen zuerst, damit z. B. "Gehalt" nicht
-# fälschlich als Ausgabe erkannt wird). Du kannst diese Datei jederzeit
-# anpassen; Änderungen greifen beim nächsten (Neu-)Kategorisieren.
+# Ausgaben-Kategorien greifen nur bei Abbuchungen, Einnahmen-Kategorien nur bei
+# Gutschriften. "Bargeld" wird zuerst geprüft. Deine eigenen Korrekturen im
+# Programm haben immer Vorrang vor diesen Regeln.
+#
+# Überweisungen von/an eigene Konten (z. B. Tagesgeld) stehen NICHT hier,
+# sondern werden im Programm unter Einstellungen → Eigene Konten hinterlegt.
+#
+# Du kannst diese Datei jederzeit anpassen; danach im Programm unter
+# Einstellungen "Regeln neu anwenden" klicken.
 
 Gehalt:
   - gehalt
@@ -29,6 +35,17 @@ Bafög-Rückzahlung:
   - bundesverwaltungsamt
   - ausbildungsfoerderung
   - ausbildungsförderung
+
+# Bargeldabhebungen am Automaten. Bei der Consorsbank steht der
+# Automatenbetreiber im Empfänger/Verwendungszweck, z. B.
+# "TRANSACT 22207682 BERLIN" oder "Berliner Sparkasse".
+Bargeld:
+  - transact
+  - sparkasse
+  - volksbank
+  - geldautomat
+  - bargeld
+  - euronet
 
 Überweisung an Sparkonten:
   - trade republic

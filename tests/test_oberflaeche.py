@@ -171,3 +171,47 @@ def test_rhythmus_in_fixkosten_tabelle(fenster, consors_csv):
               for r in range(t.rowCount())}
     assert zeilen["Bafög-Rückzahlung"] == ("vierteljährlich", "130,00 €")
     assert analytics.monthly_fixed_costs(storage.load_dataframe()) > 0
+
+
+def test_eigenes_konto_in_einstellungen(fenster, consors_csv):
+    from consors_beispiel import TAGESGELD_IBAN
+    from PySide6.QtWidgets import QPushButton
+
+    _mit_daten(fenster, consors_csv)
+    ueb = fenster.seiten["uebersicht"]
+    fenster.zeige("uebersicht")
+    _ereignisse()
+    vorher = service.uebersicht(fenster.zustand.filter)["summe"]["ausgaben"]
+
+    fenster.zeige("einstellungen")
+    seite = fenster.seiten["einstellungen"]
+    _ereignisse()
+    # Tippfehler → Fehlermeldung, nichts gespeichert
+    seite.iban_feld.setText("DE00 1234")
+    seite.b_konto.click()
+    warte_auf_hintergrund()
+    assert storage.eigene_konten() == []
+
+    seite.iban_feld.setText(TAGESGELD_IBAN.lower())
+    seite.iban_feld.returnPressed.emit()
+    warte_auf_hintergrund()
+    _ereignisse()
+    assert storage.eigene_konten() == [TAGESGELD_IBAN]
+    assert seite.iban_feld.text() == ""
+    weg = [b for b in seite.findChildren(QPushButton) if b.text() == "Entfernen"]
+    assert len(weg) == 1
+
+    # Die Übersicht ist sofort aktualisiert: 1500 € Umbuchungen weniger Ausgaben.
+    fenster.zeige("uebersicht")
+    _ereignisse()
+    nachher = service.uebersicht(fenster.zustand.filter)["summe"]["ausgaben"]
+    assert nachher == pytest.approx(vorher - 1500.0)
+    assert ueb.isVisible()
+
+    fenster.zeige("einstellungen")
+    _ereignisse()
+    weg = [b for b in seite.findChildren(QPushButton) if b.text() == "Entfernen"]
+    weg[0].click()
+    warte_auf_hintergrund()
+    _ereignisse()
+    assert storage.eigene_konten() == []

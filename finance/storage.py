@@ -12,8 +12,9 @@ from datetime import date
 import pandas as pd
 
 from . import ml, paths
-from .categories import CATEGORIES, UNCATEGORIZED
-from .categorize import categorize
+from .categories import BARGELD, CATEGORIES, UMBUCHUNG, UNCATEGORIZED
+from .categorize import categorize, regeln_ergaenzen
+from .iban import ist_gueltig, normalisieren
 from .importer import Transaction
 from .merchants import merchant_key
 
@@ -51,7 +52,25 @@ CREATE TABLE IF NOT EXISTS merchant_rules (
     category     TEXT NOT NULL,
     updated_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Eigene Konten (z. B. Tagesgeld): Überweisungen von/an diese IBANs sind
+-- Umbuchungen und zählen weder als Einnahme noch als Ausgabe.
+CREATE TABLE IF NOT EXISTS eigene_konten (
+    iban         TEXT PRIMARY KEY,           -- normalisiert, ohne Leerzeichen
+    hinzugefuegt TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
+
+# Stand des Datenbank-Schemas (PRAGMA user_version). Jede Erhöhung bringt
+# eine einmalige Migration in ``_migrieren`` mit – so bleiben beim Update auf
+# eine neue Programmversion alle Umsätze, Korrekturen und Einstellungen
+# erhalten und werden nur behutsam ergänzt.
+#   1 = Version 2.0 (implizit 0 bei älteren Datenbanken)
+#   2 = Version 2.1: Kategorie "Bargeld", eigene Konten / Umbuchungen
+DB_VERSION = 2
+
+# Datenbanken, die in diesem Programmlauf schon geprüft/migriert wurden.
+_gepruefte_dbs: set[str] = set()
 
 
 @contextmanager
@@ -66,6 +85,10 @@ def _connect():
 
 
 def init_db() -> None:
+    pfad = db_path()
+    if pfad in _gepruefte_dbs and os.path.exists(pfad):
+        return
+    _vor_migration_sichern(pfad)
     with _connect() as conn:
         conn.executescript(SCHEMA)
         # Leichte Migration: fehlende Spalten in bestehenden DBs ergänzen.
@@ -77,6 +100,88 @@ def init_db() -> None:
         for alt, neu in _UMBENANNT.items():
             conn.execute("UPDATE transactions SET category=? WHERE category=?", (neu, alt))
             conn.execute("UPDATE merchant_rules SET category=? WHERE category=?", (neu, alt))
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < DB_VERSION:
+            _migrieren(conn, version)
+            conn.execute(f"PRAGMA user_version = {DB_VERSION}")
+    _gepruefte_dbs.add(pfad)
+
+
+def sicherungspfad(pfad: str | None = None) -> str:
+    """Sicherung, die vor einer Schema-Migration angelegt wird."""
+    return (pfad or db_path()) + f".vor-update-{DB_VERSION}.bak"
+
+
+def _vor_migration_sichern(pfad: str) -> None:
+    """Kopiert eine bestehende Datenbank, bevor ein Update sie migriert.
+
+    Geht beim Update etwas schief, lässt sich der alte Stand über
+    Einstellungen → Datenbank übernehmen wiederherstellen.
+    """
+    if not os.path.exists(pfad):
+        return
+    try:
+        with closing(sqlite3.connect(pfad)) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            hat_umsaetze = conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='transactions'"
+            ).fetchone()[0] and conn.execute(
+                "SELECT COUNT(*) FROM transactions").fetchone()[0]
+            if version >= DB_VERSION or not hat_umsaetze:
+                return
+            ziel = sicherungspfad(pfad)
+            if os.path.exists(ziel):
+                return
+            with closing(sqlite3.connect(ziel)) as dst:
+                conn.backup(dst)
+    except sqlite3.DatabaseError:
+        pass                       # unlesbare Datei: init_db meldet den Fehler
+
+
+def _migrieren(conn: sqlite3.Connection, von: int) -> None:
+    """Einmalige Datenanpassungen beim Update auf eine neue Version."""
+    if von < 2:
+        _migration_bargeld(conn)
+
+
+def _migration_bargeld(conn: sqlite3.Connection) -> None:
+    """Version 2.1: neue Kategorie "Bargeld" auf den Bestand anwenden.
+
+    * Die Regeldatei des Benutzers bekommt die Bargeld-Stichwörter.
+    * Bestehende Abhebungen (z. B. "TRANSACT …", "Sparkasse") werden zu
+      Bargeld – aber nur, wenn der Benutzer sie nicht bewusst anders
+      eingeordnet hat. Ein früher manuell gesetztes "Sonstiges" gilt nicht als
+      bewusste Entscheidung (eine Kategorie Bargeld gab es da noch nicht) und
+      wird – samt gelernter Händler-Regel – auf Bargeld umgestellt.
+    """
+    regeln_ergaenzen([BARGELD])
+    gelernt = {r["merchant_key"]: r["category"] for r in conn.execute(
+        "SELECT merchant_key, category FROM merchant_rules")}
+    zeilen = conn.execute(
+        "SELECT id, counterparty, description, booking_text, amount, iban, bic, "
+        "category, category_manual FROM transactions WHERE amount < 0"
+    ).fetchall()
+    umgestellte_haendler: set[str] = set()
+    for r in zeilen:
+        if categorize(r["counterparty"], r["description"], r["booking_text"],
+                      r["amount"], r["iban"] or "", r["bic"] or "") != BARGELD:
+            continue
+        key = merchant_key(r["counterparty"], r["description"], r["booking_text"],
+                           r["bic"] or "")
+        if gelernt.get(key) not in (None, UNCATEGORIZED):
+            continue                        # bewusst anders eingeordnet
+        if r["category_manual"] and r["category"] != UNCATEGORIZED:
+            continue
+        conn.execute(
+            "UPDATE transactions SET category=?, "
+            "is_recurring = CASE WHEN recurring_manual=1 THEN is_recurring ELSE 0 END "
+            "WHERE id=?", (BARGELD, r["id"]))
+        if key:
+            umgestellte_haendler.add(key)
+    for key in umgestellte_haendler:
+        if gelernt.get(key) == UNCATEGORIZED:
+            conn.execute("UPDATE merchant_rules SET category=? WHERE merchant_key=?",
+                         (BARGELD, key))
 
 
 # Kategorienamen, die sich zwischen Versionen geändert haben (alt -> neu).
@@ -113,7 +218,9 @@ def adopt_database(quelle: str) -> dict:
         raise ValueError(f"Keine gültige Datenbank: {exc}") from exc
 
     sicherung = ""
+    konten: list[str] = []
     if os.path.exists(ziel):
+        konten = eigene_konten()            # Einstellungen nicht verlieren
         sicherung = ziel + ".bak"
         shutil.copyfile(ziel, sicherung)
 
@@ -123,8 +230,65 @@ def adopt_database(quelle: str) -> dict:
     with closing(sqlite3.connect(nur_lesen, uri=True)) as src, \
             closing(sqlite3.connect(ziel)) as dst:
         src.backup(dst)
+    _gepruefte_dbs.discard(ziel)
     init_db()                       # Schema-Migration auf die übernommene DB
+    for iban in konten:
+        _konto_eintragen(iban)
     return {"umsaetze": int(n), "regeln": int(m), "sicherung": sicherung}
+
+
+# ---------------------------------------------------------------------------
+# Eigene Konten (Umbuchungen)
+# ---------------------------------------------------------------------------
+
+_IBAN_GLEICH = "REPLACE(UPPER(COALESCE(iban, '')), ' ', '') = ?"
+
+
+def eigene_konten() -> list[str]:
+    """IBANs der hinterlegten eigenen Konten (normalisiert)."""
+    init_db()
+    with _connect() as conn:
+        return [r["iban"] for r in conn.execute(
+            "SELECT iban FROM eigene_konten ORDER BY hinzugefuegt, iban")]
+
+
+def _eigene_ibans(conn: sqlite3.Connection) -> frozenset[str]:
+    return frozenset(r[0] for r in conn.execute("SELECT iban FROM eigene_konten"))
+
+
+def _konto_eintragen(iban: str) -> int:
+    with _connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO eigene_konten (iban) VALUES (?)", (iban,))
+        # Gilt rückwirkend für alle Buchungen mit diesem Gegenkonto – auch für
+        # bisher manuell eingeordnete: Das Hinterlegen ist die bewusstere Wahl.
+        cur = conn.execute(
+            f"UPDATE transactions SET category=?, category_manual=0 WHERE {_IBAN_GLEICH}",
+            (UMBUCHUNG, iban))
+        return cur.rowcount
+
+
+def eigenes_konto_hinzufuegen(iban: str) -> int:
+    """Hinterlegt ein eigenes Konto. Rückgabe: Anzahl umgestellter Buchungen."""
+    norm = normalisieren(iban)
+    if not ist_gueltig(norm):
+        raise ValueError("Das ist keine gültige IBAN – bitte auf Tippfehler prüfen.")
+    init_db()
+    return _konto_eintragen(norm)
+
+
+def eigenes_konto_entfernen(iban: str) -> int:
+    """Entfernt ein eigenes Konto; dessen Buchungen werden wieder normal
+    kategorisiert. Rückgabe: Anzahl betroffener Buchungen."""
+    norm = normalisieren(iban)
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM eigene_konten WHERE iban=?", (norm,))
+        cur = conn.execute(
+            f"UPDATE transactions SET category_manual=0 WHERE {_IBAN_GLEICH} "
+            "AND category=?", (norm, UMBUCHUNG))
+        n = cur.rowcount
+    recategorize_all()
+    return n
 
 
 def get_learned() -> dict[str, str]:
@@ -147,9 +311,11 @@ def add_transactions(transactions: list[Transaction]) -> tuple[int, int]:
     model = ml.load_model()
     inserted = skipped = 0
     with _connect() as conn:
+        eigene = _eigene_ibans(conn)
         for t in transactions:
             category = categorize(t.counterparty, t.description, t.booking_text,
-                                  t.amount, t.iban, t.bic, learned, model)
+                                  t.amount, t.iban, t.bic, learned, model,
+                                  eigene_ibans=eigene)
             try:
                 conn.execute(
                     """INSERT INTO transactions
@@ -247,12 +413,16 @@ def update_category(tx_id: int, category: str, manual: bool = True,
                                category=excluded.category, updated_at=CURRENT_TIMESTAMP""",
                         (key, category),
                     )
-                    # Gleiche Händler-Buchungen (nicht manuell) mitziehen.
+                    # Gleiche Händler-Buchungen (nicht manuell) mitziehen –
+                    # Umbuchungen auf eigene Konten bleiben, was sie sind.
+                    eigene = _eigene_ibans(conn)
                     others = conn.execute(
-                        "SELECT id, counterparty, description, booking_text, bic "
+                        "SELECT id, counterparty, description, booking_text, bic, iban "
                         "FROM transactions WHERE category_manual=0 AND id!=?", (tx_id,)
                     ).fetchall()
                     for o in others:
+                        if normalisieren(o["iban"]) in eigene:
+                            continue
                         if merchant_key(o["counterparty"], o["description"],
                                         o["booking_text"], o["bic"] or "") == key:
                             conn.execute("UPDATE transactions SET category=? WHERE id=?",
@@ -323,6 +493,7 @@ def recategorize_all(ml_threshold: float = ml.DEFAULT_THRESHOLD) -> int:
     learned = get_learned()
     model = ml.load_model()
     with _connect() as conn:
+        eigene = _eigene_ibans(conn)
         rows = conn.execute(
             "SELECT id, counterparty, description, booking_text, amount, iban, bic "
             "FROM transactions WHERE category_manual=0"
@@ -331,7 +502,7 @@ def recategorize_all(ml_threshold: float = ml.DEFAULT_THRESHOLD) -> int:
         for r in rows:
             cat = categorize(r["counterparty"], r["description"], r["booking_text"],
                              r["amount"], r["iban"], r["bic"], learned, model,
-                             ml_threshold)
+                             ml_threshold, eigene_ibans=eigene)
             conn.execute("UPDATE transactions SET category=? WHERE id=?", (cat, r["id"]))
             n += 1
     return n

@@ -3,6 +3,7 @@
 Jeder Test steht für ein Problem, das im echten Betrieb aufgetreten ist.
 """
 
+import os
 from datetime import date
 
 import pytest
@@ -190,3 +191,135 @@ def test_ml_training_und_vorhersage(consors_csv):
     meldung = service.modell_trainieren(0.6)
     assert "Modell trainiert" in meldung
     assert paths.model_path().exists()
+
+
+# --- Bargeld & eigene Konten (Version 2.1) -----------------------------------
+
+from consors_beispiel import TAGESGELD_IBAN  # noqa: E402
+
+
+def _kat(df, teil):
+    sel = df[df["counterparty"].str.contains(teil, regex=False)
+             | df["description"].str.contains(teil, regex=False)]
+    return set(sel["category"])
+
+
+def test_bargeld_wird_erkannt(consors_csv):
+    df = _laden(consors_csv)
+    assert _kat(df, "TRANSACT") == {"Bargeld"}
+    assert _kat(df, "Berliner Sparkasse") == {"Bargeld"}
+    assert _kat(df, "VR Volksbank") == {"Bargeld"}
+    # Jeden Monat genau 50 € abheben ist trotzdem keine Fixkosten-Zahlung.
+    assert "Bargeld" not in set(analytics.detect_recurring(df)["category"])
+    # ...zählt aber als normale Ausgabe.
+    assert "Bargeld" in set(analytics.by_category(df)["category"])
+
+
+def test_eigenes_konto_zaehlt_nicht_als_einnahme_oder_ausgabe(consors_csv):
+    df = _laden(consors_csv)
+    vorher = analytics.summary(df)
+    umb = df[df["iban"] == TAGESGELD_IBAN]
+    assert len(umb) == 3
+
+    # Mit Leerzeichen und kleingeschrieben – wie man sie abtippt.
+    text = service.eigenes_konto_hinzufuegen("de89 3704 0044 0532 0130 00")
+    assert "3 Buchungen" in text
+
+    df = storage.load_dataframe()
+    assert set(df[df["iban"] == TAGESGELD_IBAN]["category"]) == {"Umbuchung (eigene Konten)"}
+    nachher = analytics.summary(df)
+    assert nachher["einnahmen"] == pytest.approx(vorher["einnahmen"] - 700.0)
+    assert nachher["ausgaben"] == pytest.approx(vorher["ausgaben"] - 1500.0)
+    assert nachher["sparen"] == pytest.approx(vorher["sparen"])
+    ts = analytics.timeseries(df)
+    assert ts["einnahmen"].sum() == pytest.approx(nachher["einnahmen"])
+    assert "Umbuchung (eigene Konten)" not in set(analytics.by_category(df)["category"])
+    assert service.eigene_konten()[0]["buchungen"] == 3
+
+    # Künftige Importe werden sofort richtig eingeordnet.
+    storage.clear_all()
+    service.importieren([consors_csv])
+    df = storage.load_dataframe()
+    assert set(df[df["iban"] == TAGESGELD_IBAN]["category"]) == {"Umbuchung (eigene Konten)"}
+
+    # Eine Korrektur am gleichen "Händler" (eigener Name) zieht Umbuchungen nicht mit.
+    rev = df[df["description"] == "Auslagen zurück"]
+    service.kategorie_setzen(int(rev.iloc[0]["id"]), "Sonstige Einnahmen")
+    df = storage.load_dataframe()
+    assert set(df[df["iban"] == TAGESGELD_IBAN]["category"]) == {"Umbuchung (eigene Konten)"}
+
+    # Entfernen ordnet die Buchungen wieder normal ein.
+    service.eigenes_konto_entfernen(TAGESGELD_IBAN)
+    df = storage.load_dataframe()
+    assert "Umbuchung (eigene Konten)" not in set(df["category"])
+    assert storage.eigene_konten() == []
+
+
+def test_ungueltige_iban_wird_abgelehnt():
+    with pytest.raises(ValueError):
+        service.eigenes_konto_hinzufuegen("DE89370400440532013001")   # Prüfziffer falsch
+    with pytest.raises(ValueError):
+        service.eigenes_konto_hinzufuegen("hallo")
+
+
+def test_update_von_2_0_behaelt_verlauf(consors_csv):
+    """Simuliert eine Datenbank + Regeldatei der Version 2.0 und startet die
+    neue Version darauf: nichts geht verloren, Bargeld wird nachgezogen."""
+    import sqlite3
+
+    df = _laden(consors_csv)
+    anzahl = len(df)
+    golden = df[df["counterparty"].str.contains("Golden Rice")].iloc[0]
+    service.kategorie_setzen(int(golden["id"]), "Freizeit")        # Korrektur des Nutzers
+    sbahn = df[df["counterparty"].str.contains("S-Bahn")].iloc[0]
+    service.fixkosten_setzen(int(sbahn["id"]), False)              # Fixkosten-Häkchen
+    volks = df[df["counterparty"].str.contains("VR Volksbank")].iloc[0]
+
+    # Zustand wie unter 2.0: kein Bargeld, Abhebungen in "Sonstiges",
+    # "TRANSACT" einmal manuell als Sonstiges bestätigt, die Volksbank-Abhebung
+    # bewusst als "Reisen" eingeordnet; Regeldatei ohne Bargeld-Block.
+    with sqlite3.connect(str(paths.db_path())) as conn:
+        conn.execute("UPDATE transactions SET category='Sonstiges' WHERE category='Bargeld'")
+        conn.execute("UPDATE transactions SET category='Reisen', category_manual=1 WHERE id=?",
+                     (int(volks["id"]),))
+        conn.execute("INSERT INTO merchant_rules (merchant_key, category) "
+                     "VALUES ('transact', 'Sonstiges')")
+        conn.execute("DROP TABLE eigene_konten")
+        conn.execute("PRAGMA user_version = 0")
+    regeln = paths.rules_path()
+    text = regeln.read_text(encoding="utf-8")
+    anfang = text.index("Bargeld:")
+    ende = text.index("Überweisung an Sparkonten:")
+    regeln.write_text(text[:anfang] + text[ende:] + "\n# eigene Notiz\n", encoding="utf-8")
+    storage._gepruefte_dbs.clear()                    # = Programmneustart
+
+    df = storage.load_dataframe()                     # löst die Migration aus
+    assert len(df) == anzahl
+    assert os.path.exists(storage.sicherungspfad())
+    assert _kat(df, "TRANSACT") == {"Bargeld"}
+    assert _kat(df, "Berliner Sparkasse") == {"Bargeld"}
+    assert _kat(df, "VR Volksbank") == {"Reisen"}                 # bewusste Wahl bleibt
+    assert _kat(df, "Golden Rice") == {"Freizeit"}
+    assert storage.get_learned()["transact"] == "Bargeld"
+    assert not df[df["counterparty"].str.contains("S-Bahn")]["is_recurring"].any()
+    neu = regeln.read_text(encoding="utf-8")
+    assert "# eigene Notiz" in neu and "Bargeld:" in neu
+    assert storage.eigene_konten() == []
+
+    # Zweiter Start: keine erneute Migration, Regeldatei unverändert.
+    storage._gepruefte_dbs.clear()
+    storage.load_dataframe()
+    assert regeln.read_text(encoding="utf-8") == neu
+
+
+def test_eigene_konten_ueberleben_datenbank_uebernahme(tmp_path, monkeypatch, consors_csv):
+    alt = tmp_path / "alt"
+    monkeypatch.setenv("FINANCE_TOOL_DATA", str(alt))
+    _laden(consors_csv)
+    alte_db = str(paths.db_path())
+    monkeypatch.setenv("FINANCE_TOOL_DATA", str(tmp_path / "neu"))
+    service.eigenes_konto_hinzufuegen(TAGESGELD_IBAN)
+    service.datenbank_uebernehmen(alte_db)
+    assert storage.eigene_konten() == [TAGESGELD_IBAN]
+    df = storage.load_dataframe()
+    assert set(df[df["iban"] == TAGESGELD_IBAN]["category"]) == {"Umbuchung (eigene Konten)"}

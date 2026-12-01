@@ -16,6 +16,9 @@ from __future__ import annotations
 import calendar
 import random
 
+# Gültige Beispiel-IBAN (Prüfziffer stimmt) – steht so in vielen Bankanleitungen.
+TAGESGELD_IBAN = "DE89370400440532013000"
+
 KOPF = "Buchung ;Valuta;Sender / Empfänger;IBAN;BIC;Buchungstext;Verwendungszweck;Betrag;Währung"
 
 
@@ -77,6 +80,17 @@ def zeilen(jahr: int = 2026, bis_monat: int = 6, seed: int = 7) -> list[str]:
             "Lastschrift (Einzugsermächtigung)", "VISA 61840018 BERLIN 50,00 EUR", -50.0)
         add(rng.randint(3, 25), m, "Max Beispiel", "DE00100101780000000002", "REVODEB2XXX",
             "ECHTZEIT EURO-UEBERW.", "Gesendet von Revolut", 60.0)
+
+    # Weitere Geldautomaten (Bargeld) und Umbuchungen mit dem eigenen
+    # Tagesgeldkonto (Beispiel-IBAN aus der Bankdokumentation, nicht echt).
+    add(12, 2, "Berliner Sparkasse", "n/a", "n/a", "Lastschrift (Einzugsermächtigung)",
+        "VISA 61840018 BERLIN 100,00 EUR", -100.0)
+    add(19, 4, "VR Volksbank eG GA", "n/a", "n/a", "Lastschrift (Einzugsermächtigung)",
+        "Bargeldauszahlung 20,00 EUR", -20.0)
+    for m, betrag in ((2, -1000.0), (3, -500.0), (5, 700.0)):
+        add(10, m, "Max Beispiel", TAGESGELD_IBAN, "CSDBDE71XXX",
+            "EURO-Überweisung", "Umbuchung Tagesgeld", betrag)
+    add(20, 6, "Max Beispiel", "n/a", "n/a", "EURO-Überweisung", "Auslagen zurück", 25.0)
 
     add(31, 3, "ZAHLUNGSVERKEHR BERLINER FINANZAEMTER", "DE00100500000000000009",
         "BELADEBEXXX", "EURO-Überweisung", "ERSTATT.034/120/11640 EST-VERANL.", 2255.0)

@@ -8,8 +8,9 @@ from functools import lru_cache
 import yaml
 
 from . import paths
-from .categories import (CATEGORY_NAMES, INCOME_UNCATEGORIZED, UNCATEGORIZED,
-                         is_expense, is_income)
+from .categories import (INCOME_UNCATEGORIZED, REGEL_REIHENFOLGE, UMBUCHUNG,
+                         UNCATEGORIZED, is_expense, is_income)
+from .iban import normalisieren
 from .merchants import merchant_key
 
 
@@ -23,8 +24,11 @@ def _load_rules_cached(pfad: str, mtime: float) -> dict[str, list[str]]:
     if "Bafög" in data and "Bafög-Rückzahlung" not in data:
         data["Bafög-Rückzahlung"] = data.pop("Bafög")
     # Nur bekannte Kategorien übernehmen, Stichwörter kleinschreiben.
+    # Umbuchungen werden ausschließlich über die IBAN eigener Konten erkannt.
     rules: dict[str, list[str]] = {}
-    for cat in CATEGORY_NAMES:
+    for cat in REGEL_REIHENFOLGE:
+        if cat == UMBUCHUNG:
+            continue
         keywords = data.get(cat, []) or []
         rules[cat] = [str(k).lower().strip() for k in keywords if str(k).strip()]
     return rules
@@ -43,10 +47,13 @@ def load_rules() -> dict[str, list[str]]:
 def categorize(counterparty: str, description: str, booking_text: str,
                amount: float, iban: str = "", bic: str = "",
                learned: dict[str, str] | None = None,
-               model=None, ml_threshold: float = 0.60) -> str:
+               model=None, ml_threshold: float = 0.60,
+               eigene_ibans: frozenset[str] | set[str] | None = None) -> str:
     """Ordnet einem Umsatz eine Kategorie zu.
 
     Reihenfolge:
+      0. Gegenkonto ist ein eigenes Konto (``eigene_ibans``, z. B. Tagesgeld)
+         → Umbuchung; zählt weder als Einnahme noch als Ausgabe.
       1. Gelernte Zuordnungen aus Nutzer-Korrekturen (``learned``) – höchste
          Priorität, damit das Tool wie Finanzguru mit der Zeit dazulernt.
       2. Stichwort-Regeln aus config/rules.yaml (inkl. IBAN/BIC, damit z. B.
@@ -58,6 +65,10 @@ def categorize(counterparty: str, description: str, booking_text: str,
     leerzeichenfreie Variante geprüft. Einnahmen-Kategorien greifen nur bei
     positivem Betrag.
     """
+    # 0) Umbuchung zwischen eigenen Konten – hat immer Vorrang.
+    if eigene_ibans and normalisieren(iban) in eigene_ibans:
+        return UMBUCHUNG
+
     # 1) Gelernte Händler-Zuordnung
     if learned:
         key = merchant_key(counterparty, description, booking_text, bic)
@@ -96,3 +107,41 @@ def categorize(counterparty: str, description: str, booking_text: str,
     if amount > 0:
         return INCOME_UNCATEGORIZED
     return UNCATEGORIZED
+
+
+def regeln_ergaenzen(kategorien: list[str]) -> list[str]:
+    """Ergänzt die Regeldatei des Benutzers um neu eingeführte Kategorien.
+
+    Die Regeldatei im Datenordner gehört dem Benutzer und wird bei Updates
+    nicht ersetzt. Kommt in einer neuen Version eine Kategorie hinzu (z. B.
+    "Bargeld"), werden deren Standard-Stichwörter einmalig ans Ende der Datei
+    angehängt – eigene Anpassungen und Kommentare bleiben unangetastet.
+    Rückgabe: die tatsächlich ergänzten Kategorien.
+    """
+    ziel = paths.rules_path()
+    try:
+        with open(paths.default_rules_path(), "r", encoding="utf-8") as fh:
+            standard = yaml.safe_load(fh) or {}
+        with open(ziel, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        vorhanden = yaml.safe_load(text) or {}
+    except (OSError, yaml.YAMLError):
+        return []                      # Datei kaputt/unlesbar: nichts anfassen
+    if not isinstance(vorhanden, dict):
+        return []
+
+    bloecke, ergaenzt = [], []
+    for kat in kategorien:
+        if kat in vorhanden or not standard.get(kat):
+            continue
+        zeilen = [f"{kat}:"] + [f"  - {kw}" for kw in standard[kat]]
+        bloecke.append("\n".join(zeilen))
+        ergaenzt.append(kat)
+    if bloecke:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += ("\n# Ergänzt beim Update auf eine neue Programmversion:\n"
+                 + "\n\n".join(bloecke) + "\n")
+        with open(ziel, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    return ergaenzt

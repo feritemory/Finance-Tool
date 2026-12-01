@@ -6,7 +6,7 @@
 ; * Die Daten (Umsätze, gelernte Regeln) liegen getrennt in
 ;   %APPDATA%\Finance-Tool und bleiben bei Updates und Deinstallation erhalten.
 ;
-; Aufruf:  ISCC.exe /DAppVersion=2.0.0 /DQuelle=<Pfad zu dist\Finance-Tool> installer.iss
+; Aufruf:  ISCC.exe /DAppVersion=2.1.0 /DQuelle=<Pfad zu dist\Finance-Tool> installer.iss
 
 #define AppName "Finance-Tool"
 #ifndef AppVersion
@@ -39,8 +39,8 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; Läuft das Programm noch, wird es für das Update geschlossen.
 CloseApplications=yes

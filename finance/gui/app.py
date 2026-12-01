@@ -146,6 +146,16 @@ def selbsttest(bericht_pfad: str) -> int:
         pruefe("Fixkosten erkannt", fix["summe_fixkosten"] > 0,
                f"{fix['summe_fixkosten']:.2f} €/Monat")
 
+        df = storage.load_dataframe()
+        bar = int((df["category"] == "Bargeld").sum())
+        pruefe("Bargeld erkannt", bar > 0, f"{bar} Abhebungen")
+        pruefe("Datenbank-Migration (Schema-Stand)",
+               storage.DB_VERSION >= 2 and storage.eigene_konten() == [])
+        beispiel = "DE89370400440532013000"           # Beispiel-IBAN, kein echtes Konto
+        service.eigenes_konto_hinzufuegen(beispiel)
+        service.eigenes_konto_entfernen(beispiel)
+        pruefe("Eigene Konten speichern/entfernen", storage.eigene_konten() == [])
+
         bild = Path(bericht_pfad).with_suffix(".png")
         fenster.zeige("uebersicht")
         QCoreApplication.processEvents()

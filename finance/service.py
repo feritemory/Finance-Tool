@@ -14,12 +14,13 @@ from datetime import date
 import pandas as pd
 
 from . import analytics, ml, paths, sampledata, storage
-from .categories import CATEGORIES, CATEGORY_NAMES
+from .categories import CATEGORIES, CATEGORY_NAMES, DIAGRAMM_REIHENFOLGE, UMBUCHUNG
+from .iban import formatieren
 from .importer import parse_file
 
 FREQ = {"tag": "D", "monat": "M", "jahr": "Y"}
 DATUMSFORMAT = {"D": "%d.%m.%Y", "M": "%m/%Y", "Y": "%Y"}
-_REIHENFOLGE = {name: i for i, name in enumerate(CATEGORY_NAMES)}
+_REIHENFOLGE = {name: i for i, name in enumerate(DIAGRAMM_REIHENFOLGE)}
 
 
 @dataclass
@@ -73,6 +74,7 @@ def meta() -> dict:
         "gelernte_regeln": storage.count_learned(),
         "manuelle_fixkosten": storage.count_recurring_manual(),
         "demo_anzahl": storage.count_demo(),
+        "eigene_konten": storage.eigene_konten(),
         "datenordner": str(paths.data_dir()),
     }
 
@@ -271,6 +273,31 @@ def gelernte_loeschen() -> str:
     storage.recategorize_all()
     fixkosten_neu_bewerten()
     return "Gelernte Händler-Regeln gelöscht."
+
+
+def eigene_konten() -> list[dict]:
+    """Hinterlegte eigene Konten mit Anzahl der zugehörigen Umbuchungen."""
+    df = storage.load_dataframe()
+    ergebnis = []
+    for iban in storage.eigene_konten():
+        n = 0
+        if not df.empty:
+            n = int((df["iban"].fillna("").str.replace(" ", "").str.upper() == iban).sum())
+        ergebnis.append({"iban": iban, "anzeige": formatieren(iban), "buchungen": n})
+    return ergebnis
+
+
+def eigenes_konto_hinzufuegen(iban: str) -> str:
+    n = storage.eigenes_konto_hinzufuegen(iban)
+    fixkosten_neu_bewerten()
+    return (f"Konto {formatieren(iban)} hinterlegt – {n} Buchungen zählen jetzt als "
+            f"„{UMBUCHUNG}“ und nicht mehr als Einnahme oder Ausgabe.")
+
+
+def eigenes_konto_entfernen(iban: str) -> str:
+    n = storage.eigenes_konto_entfernen(iban)
+    fixkosten_neu_bewerten()
+    return f"Konto {formatieren(iban)} entfernt – {n} Buchungen wurden neu eingeordnet."
 
 
 def fixkosten_zuruecksetzen() -> str:
