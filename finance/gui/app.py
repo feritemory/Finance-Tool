@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import traceback
+from datetime import date
 from pathlib import Path
 
 
@@ -24,7 +25,6 @@ def _windows_vorbereiten() -> None:
 
 
 def _anwendung(argv):
-    from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
@@ -35,13 +35,13 @@ def _anwendung(argv):
     app.setApplicationName("Finance-Tool")
     app.setOrganizationName("Finance-Tool")
     app.setStyle("Fusion")                     # einheitliche Basis für das Stylesheet
-    try:                                       # Qt ≥ 6.8: Windows-Dunkelmodus ignorieren
-        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
-    except AttributeError:
-        pass
-    app.setPalette(theme.palette())
     app.setFont(theme.app_font())
-    app.setStyleSheet(theme.stylesheet())
+    try:
+        from .. import service
+        modus = service.darstellung()          # hell / dunkel / wie Windows
+    except Exception:  # noqa: BLE001 – Datenbank nicht lesbar: hell starten
+        modus = "hell"
+    theme.anwenden(app, modus)
     icon = paths.icon_path("icon.png")
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
@@ -155,6 +155,36 @@ def selbsttest(bericht_pfad: str) -> int:
         service.eigenes_konto_hinzufuegen(beispiel)
         service.eigenes_konto_entfernen(beispiel)
         pruefe("Eigene Konten speichern/entfernen", storage.eigene_konten() == [])
+
+        pruefe("Unterkategorien mitgeliefert", paths.default_unterkategorien_path().exists()
+               and bool(service.unterkategorien_fuer("Lebensmittel")))
+        df = storage.load_dataframe()
+        mit_sub = int((df["subcategory"] != "").sum())
+        pruefe("Unterkategorien zugeordnet", mit_sub > 0, f"{mit_sub} Umsätze")
+        frei = service.frei_verfuegbar(service.Filter())
+        pruefe("Frei verfügbar berechnet", isinstance(frei["frei"], float),
+               f"{frei['monat_text']}: {frei['frei']:.2f} €")
+        tx = df[(df["amount"] < -10) & ~df["aufgeteilt"]].iloc[0]
+        service.aufteilen(int(tx["id"]), [
+            {"betrag": round(float(tx["amount"]) + 5, 2), "kategorie": tx["category"]},
+            {"betrag": -5.0, "kategorie": "Freizeit"}])
+        pruefe("Buchung aufteilen", len(service.aufteilung(int(tx["id"]))) == 2)
+        kid = service.konto_anlegen("Selbsttest-Konto", "Tagesgeld")
+        service.kontostand_eintragen(kid, date.today(), 1234.5)
+        v = service.vermoegen_uebersicht()
+        pruefe("Vermögensübersicht", abs(v["gesamt"] - 1234.5) < 0.01, f"{v['gesamt']:.2f} €")
+        fenster.zeige("vermoegen")
+        QCoreApplication.processEvents()
+
+        from . import theme
+        fenster.darstellung_anwenden("dunkel")
+        QCoreApplication.processEvents()
+        pruefe("Dunkelmodus", theme.SURFACE == "#191919"
+               and paths.icon_path("chevron-dunkel.png").exists())
+        pruefe("Bildschirmfoto dunkel",
+               fenster.grab().save(str(Path(bericht_pfad).with_name("selbsttest-dunkel.png"))))
+        fenster.darstellung_anwenden("hell")
+        QCoreApplication.processEvents()
 
         bild = Path(bericht_pfad).with_suffix(".png")
         fenster.zeige("uebersicht")

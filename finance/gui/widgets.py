@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
 
 
 def euro(v: float, nk: int = 2) -> str:
+    v = round(float(v), nk) + 0.0            # "-0,00 €" vermeiden
     s = f"{v:,.{nk}f}".replace(",", "X").replace(".", ",").replace("X", ".")
     return f"{s} €"
 
@@ -218,6 +219,10 @@ class Aufklapper(QWidget):
     def _umschalten(self, an: bool) -> None:
         self.knopf.setText(f"{'▾' if an else '▸'}  {self._titel}")
         self.inhalt.setVisible(an)
+
+    def titel_setzen(self, titel: str) -> None:
+        self._titel = titel
+        self._umschalten(self.knopf.isChecked())
 
 
 class Meldung(QFrame):

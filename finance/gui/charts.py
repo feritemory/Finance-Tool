@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
 
@@ -157,7 +157,7 @@ class Diagramm(QWidget):
         p.setFont(self._schrift(11))
         for v in werte:
             y = y_von(v)
-            p.setPen(QPen(QColor("#d8d7d4" if abs(v) < 1e-9 else theme.LINE), 1))
+            p.setPen(QPen(QColor(theme.RASTER_NULL if abs(v) < 1e-9 else theme.LINE), 1))
             p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
             p.setPen(QColor(theme.INK_FAINT))
             p.drawText(QRectF(0, y - 8, plot.left() - 8, 16),
@@ -234,10 +234,14 @@ class Linie(Diagramm):
 
     HOEHE = 300
 
-    def setzen(self, perioden: list[str], werte: list[float], farbe: str = theme.INK) -> None:
-        self.perioden, self.werte, self.farbe = perioden, werte, farbe
+    def setzen(self, perioden: list[str], werte: list[float], farbe: str | None = None) -> None:
+        self.perioden, self.werte, self._farbe = perioden, werte, farbe
         self._leer = not perioden
         self.update()
+
+    @property
+    def farbe(self) -> str:
+        return self._farbe or theme.INK          # Standard folgt hell/dunkel
 
     def zeichnen(self, p: QPainter, r: QRectF) -> None:
         plot = QRectF(r.left() + 66, r.top() + 12, r.width() - 80, r.height() - 42)
@@ -273,15 +277,36 @@ class Linie(Diagramm):
 
 
 class BalkenWaagerecht(Diagramm):
-    """Rangfolge als waagerechte Balken mit direkter Beschriftung."""
+    """Rangfolge als waagerechte Balken mit direkter Beschriftung.
+
+    Mit ``klickbar`` meldet ein Klick auf eine Zeile deren Beschriftung
+    (Signal ``geklickt``) – für den Drill-down in Unterkategorien."""
 
     ZEILE = 30
+    geklickt = Signal(str)
 
-    def setzen(self, zeilen: list[dict], gesamt: float = 0.0) -> None:
-        self.zeilen, self.gesamt = zeilen, gesamt
+    def __init__(self):
+        super().__init__()
+        self.klickbar = False
+        self.zeilen: list[dict] = []
+
+    def setzen(self, zeilen: list[dict], gesamt: float = 0.0, klickbar: bool = False) -> None:
+        self.zeilen, self.gesamt, self.klickbar = zeilen, gesamt, klickbar
         self._leer = not zeilen
         self.setFixedHeight(max(len(zeilen) * self.ZEILE + 16, 80))
+        self.setCursor(Qt.CursorShape.PointingHandCursor if klickbar
+                       else Qt.CursorShape.ArrowCursor)
         self.update()
+
+    def _zeile_bei(self, y: float) -> dict | None:
+        i = int((y - 8) // self.ZEILE)
+        return self.zeilen[i] if 0 <= i < len(self.zeilen) and y >= 8 else None
+
+    def mousePressEvent(self, e):  # noqa: N802
+        z = self._zeile_bei(e.position().y())
+        if self.klickbar and z and e.button() == Qt.MouseButton.LeftButton:
+            self.geklickt.emit(z["label"])
+        super().mousePressEvent(e)
 
     def zeichnen(self, p: QPainter, r: QRectF) -> None:
         label_b = min(max(r.width() * 0.34, 120), 300)

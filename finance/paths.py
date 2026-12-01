@@ -59,21 +59,35 @@ def default_rules_path() -> Path:
     return resource_dir() / "config" / "rules.yaml"
 
 
-def rules_path() -> Path:
-    """Bearbeitbare Regeldatei des Benutzers.
+def _benutzerdatei(name: str) -> Path:
+    """Bearbeitbare Datei im Datenordner.
 
-    Beim ersten Zugriff wird die mitgelieferte Standarddatei in den
-    Datenordner kopiert – so kann man sie anpassen, ohne dass ein Update sie
-    wieder überschreibt.
+    Beim ersten Zugriff wird die mitgelieferte Standarddatei aus config/ in
+    den Datenordner kopiert – so kann man sie anpassen, ohne dass ein Update
+    sie wieder überschreibt.
     """
-    ziel = data_dir() / "rules.yaml"
+    ziel = data_dir() / name
     if not ziel.exists():
-        quelle = default_rules_path()
+        quelle = resource_dir() / "config" / name
         if quelle.exists():
             shutil.copyfile(quelle, ziel)
-        else:                                     # Notfall: leere Regeln
+        else:                                     # Notfall: leere Datei
             ziel.write_text("{}\n", encoding="utf-8")
     return ziel
+
+
+def rules_path() -> Path:
+    """Bearbeitbare Stichwort-Regeldatei des Benutzers."""
+    return _benutzerdatei("rules.yaml")
+
+
+def default_unterkategorien_path() -> Path:
+    return resource_dir() / "config" / "unterkategorien.yaml"
+
+
+def unterkategorien_path() -> Path:
+    """Bearbeitbare Unterkategorien-Datei des Benutzers."""
+    return _benutzerdatei("unterkategorien.yaml")
 
 
 def icon_path(name: str = "icon.png") -> Path:

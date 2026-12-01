@@ -1,0 +1,237 @@
+# Unterkategorien je Kategorie – mit Stichwörtern zur automatischen Zuordnung.
+#
+# Aufbau:
+#   Kategorie:
+#     Unterkategorie:
+#       - stichwort
+#
+# Ein Umsatz bekommt die erste Unterkategorie seiner Kategorie, deren
+# Stichwort im Empfänger, Verwendungszweck oder Buchungstext vorkommt.
+# Deine Zuordnungen im Programm (Transaktionen → Unterkategorie) haben immer
+# Vorrang und werden für denselben Händler gemerkt.
+#
+# Neue Unterkategorien kannst du hier ergänzen oder direkt im Programm
+# anlegen. Nach dem Speichern: Einstellungen → "Regeln neu anwenden".
+
+Lebensmittel:
+  Supermarkt:
+    - rewe
+    - edeka
+    - aldi
+    - lidl
+    - kaufland
+    - penny
+    - netto
+    - denns
+    - alnatura
+    - bio company
+    - supermarkt
+  Drogerie:
+    - dm-drogerie
+    - dm drogerie
+    - rossmann
+  Bäckerei & Markt:
+    - baecker
+    - bäcker
+    - baeckerei
+    - bäckerei
+    - metzgerei
+    - wochenmarkt
+
+Auswärts Essen und Trinken:
+  Lieferdienst:
+    - lieferando
+    - uber eats
+    - ubereats
+    - wolt
+  Café:
+    - starbucks
+    - cafe
+    - café
+    - kaffee
+  Fast Food & Imbiss:
+    - mcdonald
+    - burger king
+    - kfc
+    - subway
+    - five guys
+    - doener
+    - döner
+    - kebab
+    - imbiss
+    - curry 36
+    - currywurst
+  Restaurant:
+    - restaurant
+    - pizzeria
+    - pizza
+    - vapiano
+    - l'osteria
+    - losteria
+    - hans im glueck
+    - dean & david
+  Kantine:
+    - kantine
+  Eis:
+    - eisdiele
+    - ital eis
+
+Reisen:
+  Bahn & Fernbus:
+    - deutsche bahn
+    - db vertrieb
+    - db fernverkehr
+    - db bahn
+    - flixbus
+    - flixmobility
+    - blablacar
+  Flug:
+    - ryanair
+    - eurowings
+    - lufthansa
+    - easyjet
+    - wizz
+    - vueling
+    - flug
+  Unterkunft:
+    - booking.com
+    - airbnb
+    - hotel
+    - hostel
+  Nahverkehr:
+    - s-bahn
+    - bvg
+    - vbb
+    - deutschlandticket
+  Sharing & Taxi:
+    - nextbike
+    - limebike
+    - lime germany
+    - bolt
+    - uber
+    - mietwagen
+  Buchungsportal:
+    - opodo
+    - trip.com
+    - expedia
+    - check24
+
+Wohnkosten inkl. Internet und Handykosten:
+  Energie:
+    - stadtwerke
+    - strom
+    - erdgas
+    - energie
+    - maingau
+    - wärmestrom
+    - eon
+    - e.on
+  Internet & Handy:
+    - vodafone
+    - telekom
+    - o2
+    - telefonica
+    - 1&1
+    - 1und1
+    - congstar
+    - pyur
+  Rundfunkbeitrag:
+    - rundfunk
+    - gez
+    - ard zdf
+  Miete & Nebenkosten:
+    - miete
+    - kaltmiete
+    - warmmiete
+    - vermieter
+    - hausverwaltung
+    - nebenkosten
+
+Sport:
+  Urban Sports Club:
+    - urban sports
+    - urbansports
+  Klettern & Bouldern:
+    - urban apes
+    - boulder
+    - kletter
+  Fitnessstudio:
+    - fitness
+    - mcfit
+    - fitx
+    - clever fit
+    - cleverfit
+    - gym
+    - basic-fit
+    - basic fit
+    - fitseven
+  Verein:
+    - sportverein
+
+Freizeit:
+  Streaming & Musik:
+    - netflix
+    - spotify
+    - disney
+    - dazn
+    - amazon prime video
+    - youtube premium
+    - youtubepremium
+    - twitch
+  Gaming:
+    - steam
+    - playstation
+    - nintendo
+    - xbox
+  Kino:
+    - cinema
+    - kino
+    - cinemaxx
+    - cineplex
+  Konzerte & Events:
+    - eventim
+    - ticketmaster
+  Baden & Wellness:
+    - schwimmbad
+    - therme
+
+Shoppen:
+  Kleidung:
+    - zalando
+    - zara
+    - h&m
+    - hennes
+    - about you
+    - aboutyou
+    - nike
+    - adidas
+    - c&a
+    - primark
+    - uniqlo
+    - vinted
+    - kleiderkreisel
+  Elektronik:
+    - mediamarkt
+    - media markt
+    - saturn
+    - apple
+  Online-Handel:
+    - amazon
+    - amzn
+    - otto
+  Einrichtung & Baumarkt:
+    - ikea
+    - hellweg
+  Sportausrüstung:
+    - decathlon
+  Kosmetik:
+    - douglas
+
+Überweisung an Sparkonten:
+  Trade Republic:
+    - trbkdebb
+    - trade republic
+    - traderepublic
+  Revolut:
+    - revodeb2
+    - revolut

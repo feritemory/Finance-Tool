@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QFileDialog, QGridLayout, QHBoxLayout, QLineEdit,
 
 from ... import __version__, paths, service
 from ...ml import DEFAULT_THRESHOLD
-from ..widgets import Karte, Seite, im_hintergrund, label
+from .. import theme
+from ..widgets import Karte, Segment, Seite, im_hintergrund, label
 
 
 def _knopf(text: str, art: str = "") -> QPushButton:
@@ -37,6 +38,14 @@ class Einstellungen(Seite):
         super().__init__("Einstellungen", "Kategorisierung steuern und Daten verwalten.")
         self.zustand = zustand
 
+        # --- Darstellung -----------------------------------------------------
+        self.seg_modus = Segment(list(theme.MODI.items()), service.darstellung())
+        self.seg_modus.geaendert.connect(self._modus_geaendert)
+        k = Karte("Darstellung", self.seg_modus)
+        k.add(label("Hell, dunkel oder automatisch passend zur Windows-Einstellung.",
+                    "Hinweis"))
+        self.hinzufuegen(k)
+
         # --- ML ------------------------------------------------------------
         k = Karte("Selbstlernende Kategorisierung")
         self.ml_status = k.add(label("", "Hinweis", umbruch=True))
@@ -59,7 +68,7 @@ class Einstellungen(Seite):
         self.b_modell_weg.clicked.connect(
             lambda: self._aktion(service.modell_loeschen, self.b_modell_weg))
         k.v.addLayout(_reihe(self.b_trainieren, self.b_modell_weg))
-        self.hinzufuegen(k)
+        self.hinzufuegen(k, 20)
 
         # --- Eigene Konten (Umbuchungen) -----------------------------------
         k = Karte("Eigene Konten")
@@ -93,6 +102,11 @@ class Einstellungen(Seite):
                       "Speichern „Regeln neu anwenden“ klicken.")
         b2.clicked.connect(lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(str(paths.rules_path()))))
+        b5 = _knopf("Unterkategorien bearbeiten")
+        b5.setToolTip("Öffnet die Unterkategorien mit ihren Stichwörtern im Standard-"
+                      "Editor. Nach dem Speichern „Regeln neu anwenden“ klicken.")
+        b5.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(paths.unterkategorien_path()))))
         b3 = _knopf("Gelernte Regeln löschen")
         b3.clicked.connect(lambda: self._aktion(
             service.gelernte_loeschen, b3,
@@ -103,7 +117,7 @@ class Einstellungen(Seite):
             "Alle manuell gesetzten Fixkosten-Häkchen verwerfen? Danach entscheidet "
             "wieder allein die automatische Erkennung."))
         k.v.addLayout(_reihe(b1, b2))
-        k.v.addLayout(_reihe(b3))
+        k.v.addLayout(_reihe(b5, b3))
         k.v.addLayout(_reihe(b4))
         k.v.addStretch(1)
         raster.addWidget(k, 0, 0)
@@ -169,6 +183,10 @@ class Einstellungen(Seite):
         self.ueber.setText(f"Finance-Tool {__version__} · Daten liegen in "
                            f"<code>{m['datenordner']}</code>")
         self._konten_anzeigen()
+
+    def _modus_geaendert(self, modus: str) -> None:
+        service.darstellung_setzen(modus)
+        self.zustand.darstellung_geaendert.emit(modus)
 
     def _konten_anzeigen(self) -> None:
         while self.konten_liste.count():

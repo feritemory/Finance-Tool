@@ -8,6 +8,7 @@ from PySide6.QtCore import QCoreApplication, Qt  # noqa: E402
 from PySide6.QtWidgets import QComboBox  # noqa: E402
 
 from finance import analytics, service, storage  # noqa: E402
+from finance.gui.seiten.transaktionen import FIX, KATEGORIE  # noqa: E402
 from finance.gui.app import _anwendung  # noqa: E402
 from finance.gui.widgets import warte_auf_hintergrund  # noqa: E402
 
@@ -77,7 +78,7 @@ def test_kategorie_per_auswahlliste_aendern(fenster, consors_csv):
     _ereignisse()
     tx = fenster.seiten["transaktionen"]
     zeile = _zeile(tx, "Golden Rice")
-    quelle = tx.modell.index(zeile, 2)
+    quelle = tx.modell.index(zeile, KATEGORIE)
     index = tx.proxy.mapFromSource(quelle)
 
     # Wie ein Klick: Editor öffnen, Eintrag wählen
@@ -107,7 +108,7 @@ def test_fixkosten_haekchen_wirkt_auf_alle_seiten(fenster, consors_csv):
     _ereignisse()
     tx = fenster.seiten["transaktionen"]
     i = _zeile(tx, "S-Bahn")
-    assert tx.modell.setData(tx.modell.index(i, 5), Qt.CheckState.Unchecked.value,
+    assert tx.modell.setData(tx.modell.index(i, FIX), Qt.CheckState.Unchecked.value,
                              Qt.ItemDataRole.CheckStateRole)
     _ereignisse(10)
 
@@ -215,3 +216,63 @@ def test_eigenes_konto_in_einstellungen(fenster, consors_csv):
     warte_auf_hintergrund()
     _ereignisse()
     assert storage.eigene_konten() == []
+
+
+def test_dunkelmodus_umschalten(fenster):
+    from finance.gui import theme
+    fenster.zeige("einstellungen")
+    _ereignisse()
+    seg = fenster.seiten["einstellungen"].seg_modus
+    try:
+        seg.knoepfe["dunkel"].click()
+        _ereignisse()
+        assert service.darstellung() == "dunkel"
+        assert theme.SURFACE == "#191919" and "#191919" in QCoreApplication.instance().styleSheet()
+    finally:
+        seg.knoepfe["hell"].click()
+        _ereignisse()
+    assert theme.SURFACE == "#ffffff"
+
+
+def test_aufteilen_dialog(fenster, consors_csv):
+    from finance.gui.seiten.aufteilen import AufteilenDialog
+    _mit_daten(fenster, consors_csv)
+    fenster.zeige("transaktionen")
+    _ereignisse()
+    tx = fenster.seiten["transaktionen"]
+    z = tx.modell.zeilen[_zeile(tx, "Golden Rice")]
+    dlg = AufteilenDialog(fenster, z)
+    assert not dlg.speichern.isEnabled()                   # noch kein zweiter Betrag
+    dlg.zeilen[1]["betrag"].setText("999")
+    assert not dlg.speichern.isEnabled()                   # mehr als der Umsatz
+    dlg.zeilen[1]["betrag"].setText("2,50")
+    dlg.zeilen[1]["kat"].setCurrentText("Freizeit")
+    assert dlg.speichern.isEnabled()
+    dlg.speichern.click()
+    assert dlg.result() == dlg.DialogCode.Accepted
+    teile = service.aufteilung(z["id"])
+    assert [t["kategorie"] for t in teile] == [z["kategorie"], "Freizeit"]
+    assert teile[1]["betrag"] == -2.5
+    assert sum(t["betrag"] for t in teile) == pytest.approx(z["betrag"])
+
+
+def test_vermoegen_seite_und_drilldown(fenster, consors_csv):
+    _mit_daten(fenster, consors_csv)
+    fenster.zeige("vermoegen")
+    _ereignisse()
+    seite = fenster.seiten["vermoegen"]
+    assert not seite.leer.isVisible()
+    assert seite.kpis.kacheln[0].wert.text() == "1.298,68 €"
+
+    # Klick auf die Kategorie "Lebensmittel" in der Übersicht → Unterkategorien
+    fenster.zeige("uebersicht")
+    _ereignisse()
+    ueb = fenster.seiten["uebersicht"]
+    ueb.kategorien.geklickt.emit("Lebensmittel")
+    _ereignisse()
+    assert fenster.zustand.filter.kategorie == "Lebensmittel"
+    assert ueb.k_kat.titel.text() == "Lebensmittel nach Unterkategorie"
+    ueb.kategorien.geklickt.emit("Supermarkt")
+    _ereignisse()
+    assert fenster.zustand.filter.unterkategorie == "Supermarkt"
+    assert fenster.f_unter.currentData() == "Supermarkt"

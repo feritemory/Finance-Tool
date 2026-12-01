@@ -31,7 +31,7 @@ Einfach den neuen Installer ausführen – **ohne** vorher zu deinstallieren. De
 Umsätze, Korrekturen, gelernten Händler, Fixkosten-Häkchen, eigenen Konten und
 deine Regeldatei bleiben erhalten (sie liegen getrennt vom Programm in
 `%APPDATA%\Finance-Tool`). Bringt eine neue Version Änderungen am Datenbestand
-mit (z. B. die Kategorie *Bargeld* in 2.1), legt das Programm beim ersten Start
+mit (z. B. Unterkategorien in 2.2), legt das Programm beim ersten Start
 vorher automatisch eine Sicherung an (`finance.db.vor-update-<n>.bak`).
 
 ### Daten aus der früheren Version übernehmen
@@ -47,14 +47,73 @@ und deine Fixkosten-Häkchen; die aktuelle Datenbank wird vorher gesichert.
 
 | Bereich | Inhalt |
 |---|---|
-| **Übersicht** | Summen im Zeitraum und **Durchschnitt pro Monat** (Ø Einnahmen, Ø Ausgaben, davon Fixkosten, Ø Sparen – gemittelt nur über vollständige Monate). Einnahmen/Ausgaben/Sparen als Balken nebeneinander, Saldo-Verlauf, Ausgaben je Kategorie, Kategorien im Zeitverlauf. Auflösung täglich / monatlich / jährlich. |
+| **Übersicht** | **Frei verfügbar** im laufenden Monat, Summen im Zeitraum und **Durchschnitt pro Monat** (Ø Einnahmen, Ø Ausgaben, davon Fixkosten, Ø Sparen – gemittelt nur über vollständige Monate). Einnahmen/Ausgaben/Sparen als Balken nebeneinander, Saldo-Verlauf, Ausgaben je Kategorie (Klick → Unterkategorien), Kategorien im Zeitverlauf. Auflösung täglich / monatlich / jährlich. |
 | **Fixkosten** | Wiederkehrende Zahlungen mit Rhythmus (monatlich, vierteljährlich …), umgerechnet auf einen Monatsbetrag; feste Sparbeträge getrennt. |
-| **Transaktionen** | Alle Umsätze, durchsuch- und sortierbar. Kategorie per Klick ändern, Fixkosten per Häkchen. |
+| **Transaktionen** | Alle Umsätze, durchsuch- und sortierbar. Kategorie und Unterkategorie per Klick ändern, Fixkosten per Häkchen, Buchungen **aufteilen** (Rechtsklick). |
+| **Vermögen** | Kontostände von Girokonto, Tagesgeld, Depot & Co., Gesamtvermögen und Verlauf. |
 | **Import** | CSV-/CAMT-Dateien per Drag & Drop oder Dateiauswahl; optional automatischer Abruf per PSD2. |
-| **Einstellungen** | Eigene Konten (z. B. Tagesgeld) hinterlegen, lernendes Modell trainieren, Regeln bearbeiten, Demo-Daten, Export für Excel, Datenbank übernehmen. |
+| **Einstellungen** | Hell/Dunkel, eigene Konten (z. B. Tagesgeld) hinterlegen, lernendes Modell trainieren, Regeln bearbeiten, Demo-Daten, Export für Excel, Datenbank übernehmen. |
 
-Links in der Seitenleiste filterst du nach **Jahr, Monat und Kategorie** – das
-gilt für alle Bereiche. Mit **Strg+1 … Strg+5** wechselst du die Bereiche.
+Links in der Seitenleiste filterst du nach **Jahr, Monat, Kategorie und
+Unterkategorie** – das gilt für alle Bereiche. Mit **Strg+1 … Strg+6** wechselst
+du die Bereiche.
+
+### Frei verfügbar
+
+Oben in der Übersicht steht, wie viel im laufenden Monat noch übrig ist:
+
+> Einnahmen − bisherige Ausgaben − Sparen − noch offene Fixkosten und Sparraten
+
+Ist das Gehalt noch nicht da, rechnet das Programm mit deinem typischen
+Monatseinkommen (Median der letzten Monate, *erwartet*). Offen sind
+wiederkehrende Zahlungen, die laut ihrem Rhythmus diesen Monat fällig, aber noch
+nicht gebucht sind – die Liste lässt sich aufklappen. Dazu der Betrag pro Tag
+bis Monatsende. Ist links ein vergangener Monat gewählt, zeigt die Karte, was in
+diesem Monat übrig geblieben ist.
+
+### Unterkategorien
+
+Jede Kategorie kann Unterkategorien haben – z. B. *Freizeit → Streaming &
+Musik, Kino, Gaming*. Viele werden automatisch zugeordnet; in *Transaktionen*
+änderst du sie per Klick oder legst neue an (*+ Neue Unterkategorie …*). Wie bei
+den Kategorien merkt sich das Programm deine Wahl für den Händler.
+In der Übersicht führt ein Klick auf einen Kategorie-Balken zu deren
+Unterkategorien. Die Stichwörter stehen in einer eigenen Datei
+(Einstellungen → *Unterkategorien bearbeiten*).
+
+### Buchung aufteilen
+
+Ein Einkauf über 100 € mit 80 € Lebensmitteln und 20 € Drogerie? In
+*Transaktionen* Rechtsklick auf die Buchung → **Buchung aufteilen …**. Der erste
+Teil erhält automatisch den Rest, die Summe stimmt also immer. Alle Auswertungen
+rechnen danach mit den Teilbeträgen.
+
+### Vermögen
+
+Der Bereich **Vermögen** zeigt deine Konten mit Kontostand, das
+Gesamtvermögen und seinen Verlauf (jeweils zum Monatsende).
+
+- **Girokonto** – automatisch: Der Consorsbank-Export enthält im Kopf den
+  aktuellen Kontostand. Beim Import wird er übernommen und mit deinen Umsätzen
+  für jeden Tag zurückgerechnet.
+- **Weitere Konten** über *Konto hinzufügen*. Den Stand trägst du entweder von
+  Hand ein (*Stand eintragen*, z. B. den aktuellen Depotwert) oder liest ihn aus
+  einer Export-Datei (*Aus Datei …*):
+
+| Konto | Export in der App | Was das Programm daraus liest |
+|---|---|---|
+| **Consorsbank Tagesgeld** | Online-Banking → Tagesgeldkonto → Umsätze → Export als CSV (wie beim Girokonto) | Kontostand aus dem Dateikopf, Verlauf aus den Umsätzen |
+| **Revolut** | App → Konto/Tresor wählen → *Kontoauszug* → Format **Excel/CSV** → Zeitraum | Spalte *Balance* (Saldo nach jeder Buchung); bei mehreren Produkten (*Current*, *Savings*) fragt das Programm nach |
+| **Trade Republic** | App → Profil → *Kontoauszüge* → **Transaktionsexport** (CSV, seit April 2026) | Buchungsbeträge; den Kontostand am letzten Tag fragt das Programm einmal ab und rechnet zurück. Den Depotwert besser von Hand eintragen. |
+| **Andere** | CSV mit Datum und Kontostand (oder Datum und Betrag) | wie oben |
+
+Exportformate der Apps ändern sich gelegentlich. Klappt das Einlesen nicht,
+funktioniert *Stand eintragen* immer.
+
+### Dunkelmodus
+
+Unter **Einstellungen → Darstellung**: *Hell*, *Dunkel* oder *Wie Windows*.
+Die Diagrammfarben sind für den dunklen Hintergrund eigens abgestimmt.
 
 ### Kategorien
 
@@ -132,8 +191,9 @@ In `%APPDATA%\Finance-Tool` (Einstellungen → *Datenordner öffnen*):
 
 | Datei | Inhalt |
 |---|---|
-| `finance.db` | alle Umsätze, gelernte Regeln, Fixkosten-Entscheidungen, eigene Konten |
+| `finance.db` | alle Umsätze, gelernte Regeln, Fixkosten-Entscheidungen, eigene Konten, Aufteilungen, Kontostände, Einstellungen |
 | `rules.yaml` | deine Stichwort-Regeln (bearbeitbar) |
+| `unterkategorien.yaml` | Unterkategorien mit Stichwörtern (bearbeitbar) |
 | `model.pkl` | das trainierte Lernmodell |
 
 Der Ordner bleibt bei Updates und Deinstallation erhalten. Zum Sichern genügt
@@ -168,7 +228,7 @@ Finance-Tool/
 │   ├── gui/                  # Oberfläche (PySide6/Qt)
 │   │   ├── app.py            # Programmstart, Selbsttest
 │   │   ├── hauptfenster.py   # Seitenleiste, Navigation, Filter
-│   │   ├── seiten/           # Übersicht, Fixkosten, Transaktionen, Import, Einstellungen
+│   │   ├── seiten/           # Übersicht, Fixkosten, Transaktionen, Vermögen, Import, Einstellungen
 │   │   ├── charts.py         # Diagramme (QPainter)
 │   │   ├── theme.py          # Notion-Design (Farben, Schrift, Stylesheet)
 │   │   └── widgets.py        # Kacheln, Karten, Umschalter, Hintergrund-Aufträge
@@ -178,9 +238,11 @@ Finance-Tool/
 │   ├── analytics.py          # Auswertungen, Fixkosten-Erkennung
 │   ├── storage.py            # SQLite-Datenbank (inkl. Migration bei Updates)
 │   ├── iban.py               # IBAN prüfen und formatieren
+│   ├── unterkategorien.py    # Unterkategorien zuordnen
+│   ├── vermoegen.py          # Konten, Kontostände, Datei-Import
 │   ├── ml.py                 # lokales Lernmodell (scikit-learn)
 │   └── paths.py              # Speicherorte (%APPDATA%, Programmdateien)
-├── config/rules.yaml         # mitgelieferte Standard-Regeln
+├── config/                   # mitgelieferte Regeln und Unterkategorien
 ├── assets/                   # Programmsymbol
 ├── packaging/                # PyInstaller-Bauanleitung, Installer-Skript
 ├── scripts/build_windows.ps1 # kompletter Windows-Build

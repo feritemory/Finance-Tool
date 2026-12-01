@@ -16,8 +16,10 @@ ROOT = Path(SPECPATH).resolve().parent                      # noqa: F821
 VERSION = re.search(r'__version__ = "(.+?)"',
                     (ROOT / "finance" / "__init__.py").read_text(encoding="utf-8")).group(1)
 
-daten = [(str(ROOT / "config" / "rules.yaml"), "config")]
-for datei in ("icon.png", "icon.ico", "chevron.png", "chevron@2x.png"):
+daten = [(str(ROOT / "config" / "rules.yaml"), "config"),
+         (str(ROOT / "config" / "unterkategorien.yaml"), "config")]
+for datei in ("icon.png", "icon.ico", "chevron.png", "chevron@2x.png",
+              "chevron-dunkel.png", "chevron-dunkel@2x.png"):
     daten.append((str(ROOT / "assets" / datei), "assets"))
 
 # Nicht benötigte Teile weglassen: spart Platz und Startzeit.

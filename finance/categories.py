@@ -81,8 +81,53 @@ SERIES_COLORS = {
 CATEGORY_BY_NAME: dict[str, Category] = {c.name: c for c in CATEGORIES}
 CATEGORY_NAMES: list[str] = [c.name for c in CATEGORIES]
 
-# Farbzuordnung für Diagramme
+# Farbzuordnung für Diagramme. Wird beim Wechsel hell/dunkel an Ort und
+# Stelle umgestellt (siehe farben_setzen) – wer COLOR_MAP importiert hat,
+# sieht also immer die aktuellen Farben.
 COLOR_MAP: dict[str, str] = {c.name: c.farbe for c in CATEGORIES}
+
+# Dunkelmodus: dieselben acht Farbtöne, für die dunkle Fläche (#191919) neu
+# abgestuft und geprüft (Helligkeitsband, Farbfehlsichtigkeit, Kontrast ≥ 3:1).
+# Bei den Neutraltönen kehrt sich das Verhältnis um: Auf Dunkel muss
+# "Sonstiges" heller sein, damit es sich vom roten Nachbarn abhebt.
+_DUNKEL = {
+    "#2a78d6": "#338ced", "#eb6834": "#e76624", "#1baf7a": "#00a888",
+    "#eda100": "#d28e05", "#e87ba4": "#e24d8b", "#008300": "#0aac23",
+    "#4a3aa7": "#9887ef", "#e34948": "#eb6263",
+    "#9a9a94": "#acaba5", "#5c5b57": "#73726d", "#c9c8c3": "#5a5955",
+}
+_SERIEN_HELL = dict(SERIES_COLORS)
+
+# Feste Slot-Reihenfolge der kategorialen Palette (für Unterkategorien).
+PALETTE_HELL = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100",
+                "#e87ba4", "#008300", "#4a3aa7", "#e34948"]
+PALETTE: list[str] = list(PALETTE_HELL)
+NEUTRAL: list[str] = ["#9a9a94"]           # "Ohne Unterkategorie" / Rest
+
+
+def farben_setzen(dunkel: bool) -> None:
+    """Stellt alle Diagrammfarben auf hell bzw. dunkel um (an Ort und Stelle)."""
+    um = (lambda f: _DUNKEL.get(f, f)) if dunkel else (lambda f: f)
+    for c in CATEGORIES:
+        COLOR_MAP[c.name] = um(c.farbe)
+    for k, v in _SERIEN_HELL.items():
+        SERIES_COLORS[k] = um(v)
+    PALETTE[:] = [um(f) for f in PALETTE_HELL]
+    NEUTRAL[:] = [um("#9a9a94")]
+
+
+def unterkategorie_farben(namen: list[str]) -> dict[str, str]:
+    """Farben für die Unterkategorien EINER Kategorie: feste Slots in
+    Reihenfolge; ab der neunten (und "Ohne Unterkategorie") neutral grau –
+    ein neunter Farbton wäre nicht mehr unterscheidbar."""
+    farben, i = {}, 0
+    for n in namen:
+        if n == "Ohne Unterkategorie" or i >= len(PALETTE):
+            farben[n] = NEUTRAL[0]
+        else:
+            farben[n] = PALETTE[i]
+            i += 1
+    return farben
 
 
 def typ_of(category: str) -> str:

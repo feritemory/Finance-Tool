@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
 
 from .categories import auto_fix, is_internal, is_saving
@@ -49,8 +51,21 @@ def summary(df: pd.DataFrame) -> dict:
     }
 
 
-def by_category(df: pd.DataFrame, typ: str = "ausgabe") -> pd.DataFrame:
-    """Summen je Kategorie (Betrag positiv). typ: 'ausgabe'|'einnahme'|'sparen'."""
+OHNE_UNTERKATEGORIE = "Ohne Unterkategorie"
+
+
+def _gruppenspalte(df: pd.DataFrame, spalte: str) -> pd.Series:
+    if spalte == "subcategory":
+        return df["subcategory"].fillna("").replace("", OHNE_UNTERKATEGORIE)
+    return df[spalte]
+
+
+def by_category(df: pd.DataFrame, typ: str = "ausgabe",
+                spalte: str = "category") -> pd.DataFrame:
+    """Summen je Kategorie (Betrag positiv). typ: 'ausgabe'|'einnahme'|'sparen'.
+
+    Mit ``spalte="subcategory"`` je Unterkategorie (Ergebnisspalte heißt
+    trotzdem ``category``)."""
     if df.empty:
         return pd.DataFrame(columns=["category", "betrag"])
     sav, inc, exp = _masks(df)
@@ -58,7 +73,8 @@ def by_category(df: pd.DataFrame, typ: str = "ausgabe") -> pd.DataFrame:
     sub = df[mask]
     if sub.empty:
         return pd.DataFrame(columns=["category", "betrag"])
-    grp = sub.groupby("category")["amount"].sum().reset_index()
+    grp = sub.groupby(_gruppenspalte(sub, spalte))["amount"].sum().reset_index()
+    grp.columns = ["category", "amount"]
     grp["betrag"] = grp["amount"].abs()
     grp = grp[["category", "betrag"]].sort_values("betrag", ascending=False)
     return grp[grp["betrag"] > 0].reset_index(drop=True)
@@ -127,7 +143,7 @@ def monthly_average(df: pd.DataFrame) -> dict:
 
 
 def category_over_time(df: pd.DataFrame, freq: str = "M",
-                       typ: str = "ausgabe") -> pd.DataFrame:
+                       typ: str = "ausgabe", spalte: str = "category") -> pd.DataFrame:
     """Pivot: Periode x Kategorie (Beträge positiv) – für gestapelte Diagramme."""
     if df.empty:
         return pd.DataFrame()
@@ -138,8 +154,10 @@ def category_over_time(df: pd.DataFrame, freq: str = "M",
         return pd.DataFrame()
     sub["periode"] = sub["date"].dt.to_period(freq).dt.to_timestamp()
     sub["betrag"] = sub["amount"].abs()
-    piv = sub.pivot_table(index="periode", columns="category",
+    sub["gruppe"] = _gruppenspalte(sub, spalte)
+    piv = sub.pivot_table(index="periode", columns="gruppe",
                           values="betrag", aggfunc="sum", fill_value=0.0)
+    piv.columns.name = None
     return piv.sort_index()
 
 
@@ -293,3 +311,78 @@ def available_years(df: pd.DataFrame) -> list[int]:
     if df.empty:
         return []
     return sorted(df["year"].unique().tolist())
+
+
+# ---------------------------------------------------------------------------
+# Frei verfügbar im Monat
+# ---------------------------------------------------------------------------
+
+def frei_verfuegbar(df: pd.DataFrame, monat: pd.Period, heute: date) -> dict:
+    """Wie viel Geld ist im Monat noch frei?
+
+        frei = Einnahmen − bisherige Ausgaben − Sparen − noch offene Fixkosten
+                                                       − noch offene Sparraten
+
+    * **Einnahmen**: Für einen laufenden (oder künftigen) Monat mindestens der
+      typische Monatswert (Median der letzten vollständigen Monate), denn das
+      Gehalt kommt oft erst am Monatsende. Für vergangene Monate der Ist-Wert.
+    * **Offen** sind wiederkehrende Zahlungen, die laut ihrem Rhythmus in
+      diesem Monat fällig, aber noch nicht gebucht sind.
+    * ``df`` muss **ungefiltert** sein (alle Monate), damit Rhythmus und
+      typische Einnahmen bekannt sind.
+    """
+    leer = {"monat": str(monat), "laufend": False, "einnahmen": 0.0,
+            "einnahmen_ist": 0.0, "einnahmen_geschaetzt": False, "ausgaben": 0.0,
+            "sparen": 0.0, "fix_offen": 0.0, "spar_offen": 0.0, "frei": 0.0,
+            "offen": [], "tage_rest": 0, "pro_tag": None}
+    if df.empty:
+        return leer
+    laufend = monat >= pd.Period(heute, "M")
+    imonat = df[df["date"].dt.to_period("M") == monat]
+    sav, inc, exp = _masks(imonat) if not imonat.empty else (None, None, None)
+    einnahmen_ist = float(imonat.loc[inc, "amount"].sum()) if inc is not None else 0.0
+    ausgaben = float(-imonat.loc[exp, "amount"].sum()) if exp is not None else 0.0
+    sparen = float(-imonat.loc[sav, "amount"].sum()) if sav is not None else 0.0
+
+    einnahmen, geschaetzt = einnahmen_ist, False
+    if laufend:
+        ts = timeseries(df[df["date"].dt.to_period("M") < monat], "M")
+        if not ts.empty:
+            typisch = float(ts["einnahmen"].tail(6).median())
+            if typisch > einnahmen_ist:
+                einnahmen, geschaetzt = typisch, True
+
+    offen = []
+    if laufend:
+        rec = detect_recurring(df)
+        perioden = df.set_index("id")["date"].dt.to_period("M")
+        perioden = perioden[~perioden.index.duplicated()]
+        for r in rec.itertuples():
+            monate_gezahlt = sorted({perioden[i] for i in r.tx_ids if i in perioden.index})
+            if monat in monate_gezahlt:
+                continue
+            frueher = [m for m in monate_gezahlt if m < monat]
+            if not frueher:
+                continue
+            faellig = frueher[-1] + int(r.intervall)
+            # Fällig in diesem Monat – oder knapp überfällig (Buchung verschoben).
+            # Länger Überfälliges gilt als beendet (gekündigt).
+            if faellig <= monat <= faellig + max(int(r.intervall) - 1, 0):
+                offen.append({"name": r.merchant, "betrag": float(r.median_betrag),
+                              "sparen": bool(r.ist_sparen), "rhythmus": r.rhythmus})
+    fix_offen = sum(o["betrag"] for o in offen if not o["sparen"])
+    spar_offen = sum(o["betrag"] for o in offen if o["sparen"])
+    frei = einnahmen - ausgaben - sparen - fix_offen - spar_offen
+
+    tage_rest, pro_tag = 0, None
+    if monat == pd.Period(heute, "M"):
+        tage_rest = (monat.end_time.date() - heute).days + 1
+        pro_tag = frei / tage_rest if tage_rest > 0 else None
+    return {
+        "monat": str(monat), "laufend": bool(laufend),
+        "einnahmen": einnahmen, "einnahmen_ist": einnahmen_ist,
+        "einnahmen_geschaetzt": geschaetzt, "ausgaben": ausgaben, "sparen": sparen,
+        "fix_offen": fix_offen, "spar_offen": spar_offen, "frei": frei,
+        "offen": sorted(offen, key=lambda o: -o["betrag"]),
+        "tage_rest": tage_rest, "pro_tag": pro_tag,
+    }

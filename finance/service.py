@@ -13,10 +13,11 @@ from datetime import date
 
 import pandas as pd
 
-from . import analytics, ml, paths, sampledata, storage
+from . import analytics, ml, paths, sampledata, storage, unterkategorien, vermoegen
+from .analytics import OHNE_UNTERKATEGORIE
 from .categories import CATEGORIES, CATEGORY_NAMES, DIAGRAMM_REIHENFOLGE, UMBUCHUNG
 from .iban import formatieren
-from .importer import parse_file
+from .importer import _decode, parse_file
 
 FREQ = {"tag": "D", "monat": "M", "jahr": "Y"}
 DATUMSFORMAT = {"D": "%d.%m.%Y", "M": "%m/%Y", "Y": "%Y"}
@@ -28,6 +29,7 @@ class Filter:
     jahr: str = "alle"              # "alle" oder "2026"
     monat: str = "alle"             # "alle" oder "2026-03"
     kategorie: str = ""             # "" = alle
+    unterkategorie: str = ""        # "" = alle (nur zusammen mit kategorie)
 
     def anwenden(self, df: pd.DataFrame) -> pd.DataFrame:
         if df.empty:
@@ -39,7 +41,16 @@ class Filter:
             d = d[d["month"] == self.monat]
         if self.kategorie:
             d = d[d["category"] == self.kategorie]
+            if self.unterkategorie:
+                wert = "" if self.unterkategorie == OHNE_UNTERKATEGORIE else self.unterkategorie
+                d = d[d["subcategory"].fillna("") == wert]
         return d
+
+
+def _euro(v: float) -> str:
+    """1234.5 -> '1.234,50 €' (deutsches Format für Meldungen)."""
+    t = f"{v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{t} €"
 
 
 def _f(v) -> float:
@@ -75,6 +86,7 @@ def meta() -> dict:
         "manuelle_fixkosten": storage.count_recurring_manual(),
         "demo_anzahl": storage.count_demo(),
         "eigene_konten": storage.eigene_konten(),
+        "darstellung": darstellung(),
         "datenordner": str(paths.data_dir()),
     }
 
@@ -83,10 +95,47 @@ def meta() -> dict:
 # Übersicht
 # ---------------------------------------------------------------------------
 
+def unterkategorien_fuer(kategorie: str) -> list[str]:
+    """Unterkategorien einer Kategorie: aus der Datei (in deren Reihenfolge),
+    dann selbst angelegte alphabetisch."""
+    aus_datei = unterkategorien.namen(kategorie)
+    weitere = sorted(storage.subcategories_in_use().get(kategorie, set()) - set(aus_datei))
+    return aus_datei + weitere
+
+
+def _bezugsmonat(flt: Filter, df: pd.DataFrame, heute: date) -> pd.Period:
+    """Monat für "Frei verfügbar": der gefilterte Monat, sonst der laufende –
+    außer die Daten sind veraltet (letzter Umsatz > 2 Monate alt), dann der
+    letzte Monat mit Daten."""
+    if flt.monat != "alle":
+        return pd.Period(flt.monat, "M")
+    aktuell = pd.Period(heute, "M")
+    if not df.empty and df["date"].max().date() < heute - pd.Timedelta(days=62):
+        return df["date"].max().to_period("M")
+    return aktuell
+
+
+def frei_verfuegbar(flt: Filter, heute: date | None = None) -> dict:
+    heute = heute or date.today()
+    df = storage.load_dataframe()
+    monat = _bezugsmonat(flt, df, heute)
+    erg = analytics.frei_verfuegbar(df, monat, heute)
+    erg["monat_text"] = f"{_MONATE[monat.month - 1]} {monat.year}"
+    return erg
+
+
+_MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
+           "September", "Oktober", "November", "Dezember"]
+
+
 def uebersicht(flt: Filter, aufloesung: str = "monat") -> dict:
-    df = flt.anwenden(storage.load_dataframe())
+    alle = storage.load_dataframe()
+    df = flt.anwenden(alle)
     freq = FREQ.get(aufloesung, "M")
     fmt = DATUMSFORMAT[freq]
+    # Ist eine Kategorie gewählt, zeigen die Kategorie-Diagramme deren
+    # Unterkategorien (Drill-down).
+    ebene = "subcategory" if flt.kategorie else "category"
 
     ts = analytics.timeseries(df, freq)
     reihen = [] if ts.empty else [{
@@ -96,15 +145,22 @@ def uebersicht(flt: Filter, aufloesung: str = "monat") -> dict:
                                 ts["sparen"], ts["saldo"])]
 
     def kategorien(typ: str) -> list[dict]:
-        k = analytics.by_category(df, typ)
+        k = analytics.by_category(df, typ, ebene)
         return [] if k.empty else [
             {"kategorie": r.category, "betrag": _f(r.betrag)} for r in k.itertuples()]
 
+    reihenfolge_sub = unterkategorien_fuer(flt.kategorie) + [OHNE_UNTERKATEGORIE] \
+        if flt.kategorie else []
+
     def verlauf(typ: str) -> dict:
-        piv = analytics.category_over_time(df, freq, typ)
+        piv = analytics.category_over_time(df, freq, typ, ebene)
         if piv.empty:
             return {"perioden": [], "kategorien": [], "werte": {}}
-        spalten = _nach_kategorie_ordnen(piv.columns)
+        if flt.kategorie:
+            pos = {n: i for i, n in enumerate(reihenfolge_sub)}
+            spalten = sorted(piv.columns, key=lambda n: pos.get(n, len(pos) - 0.5))
+        else:
+            spalten = _nach_kategorie_ordnen(piv.columns)
         return {
             "perioden": [p.strftime(fmt) for p in piv.index],
             "kategorien": spalten,
@@ -113,6 +169,9 @@ def uebersicht(flt: Filter, aufloesung: str = "monat") -> dict:
 
     avg = analytics.monthly_average(df)
     return {
+        "ebene": ebene,
+        "unterkategorien": reihenfolge_sub,
+        "frei": frei_verfuegbar(flt) if not alle.empty else None,
         "summe": {k: _f(v) for k, v in analytics.summary(df).items()},
         "schnitt": {"einnahmen": _f(avg["einnahmen"]), "ausgaben": _f(avg["ausgaben"]),
                     "sparen": _f(avg["sparen"]), "monate": int(avg["monate"])},
@@ -155,21 +214,59 @@ def fixkosten(flt: Filter) -> dict:
 # ---------------------------------------------------------------------------
 
 def transaktionen(flt: Filter, suche: str = "") -> list[dict]:
-    df = flt.anwenden(storage.load_dataframe())
+    """Umsätze für die Tabelle. Aufgeteilte Umsätze erscheinen einmal mit dem
+    Gesamtbetrag und ihren Teilen – auch wenn der Filter nur auf einen Teil
+    passt (z. B. Kategorie "Lebensmittel")."""
+    alle = storage.load_dataframe()
+    df = flt.anwenden(alle)
     suche = (suche or "").strip()
     if suche and not df.empty:
         maske = (df["counterparty"].str.contains(suche, case=False, na=False, regex=False)
-                 | df["description"].str.contains(suche, case=False, na=False, regex=False))
+                 | df["description"].str.contains(suche, case=False, na=False, regex=False)
+                 | df["subcategory"].str.contains(suche, case=False, na=False, regex=False))
         df = df[maske]
     if df.empty:
         return []
-    df = df.sort_values(["date", "id"], ascending=[False, False])
-    return [{
-        "id": int(r.id), "datum": r.date.to_pydatetime().date(),
-        "betrag": _f(r.amount), "kategorie": r.category,
-        "empfaenger": r.counterparty or "", "zweck": r.description or "",
-        "fixkosten": bool(r.is_recurring),
-    } for r in df.itertuples()]
+    ids = set(df["id"])
+    teile = alle[alle["aufgeteilt"] & alle["id"].isin(ids)]
+    teile_je_id: dict[int, list[dict]] = {}
+    for r in teile.itertuples():
+        teile_je_id.setdefault(int(r.id), []).append(
+            {"betrag": _f(r.amount), "kategorie": r.category,
+             "unterkategorie": r.subcategory or ""})
+    df = df.drop_duplicates("id").sort_values(["date", "id"], ascending=[False, False])
+    zeilen = []
+    for r in df.itertuples():
+        t = teile_je_id.get(int(r.id), [])
+        zeilen.append({
+            "id": int(r.id), "datum": r.date.to_pydatetime().date(),
+            "betrag": sum(x["betrag"] for x in t) if t else _f(r.amount),
+            "kategorie": r.category, "unterkategorie": r.subcategory or "",
+            "empfaenger": r.counterparty or "", "zweck": r.description or "",
+            "fixkosten": bool(r.is_recurring), "teile": t,
+        })
+    return zeilen
+
+
+def unterkategorie_setzen(tx_id: int, name: str) -> int:
+    """Setzt die Unterkategorie; Rückgabe: mitgeänderte Buchungen."""
+    return storage.set_subcategory(tx_id, name)
+
+
+def aufteilung(tx_id: int) -> list[dict]:
+    return storage.aufteilung(tx_id)
+
+
+def aufteilen(tx_id: int, teile: list[dict]) -> str:
+    storage.aufteilung_setzen(tx_id, teile)
+    fixkosten_neu_bewerten()
+    return f"Buchung in {len([t for t in teile if t['betrag']])} Teile aufgeteilt."
+
+
+def aufteilung_aufheben(tx_id: int) -> str:
+    storage.aufteilung_entfernen(tx_id)
+    fixkosten_neu_bewerten()
+    return "Aufteilung aufgehoben."
 
 
 def kategorie_setzen(tx_id: int, kategorie: str) -> int:
@@ -222,6 +319,12 @@ def importieren(dateien: list[str]) -> ImportErgebnis:
             erg.duplikate += s
             erg.gelesen += len(txs)
             erg.diagnose.append(f"{name}: {len(txs)} Zeilen gelesen → {n} neu, {s} Duplikate")
+            with open(pfad, "rb") as fh:
+                anker = vermoegen.consorsbank_kontostand(_decode(fh.read()))
+            if anker:
+                hinweis = vermoegen.girokonto_anker_speichern(*anker)
+                erg.diagnose.append(hinweis or f"{name}: Kontostand {_euro(anker[2])} am "
+                                    f"{anker[1]:%d.%m.%Y} für die Vermögensübersicht übernommen")
         except Exception as exc:  # noqa: BLE001 – jede Datei einzeln melden
             erg.fehler.append(f"{name}: {exc}")
             erg.diagnose.append(f"{name}: FEHLER – {exc}")
@@ -338,11 +441,11 @@ def exportieren(ziel: str) -> int:
     df = storage.load_dataframe()
     if df.empty:
         raise ValueError("Es sind keine Umsätze vorhanden.")
-    out = df[["date", "amount", "currency", "category", "counterparty",
+    out = df[["date", "amount", "currency", "category", "subcategory", "counterparty",
               "description", "is_recurring"]].copy()
     out["date"] = out["date"].dt.strftime("%d.%m.%Y")
-    out.columns = ["Datum", "Betrag", "Währung", "Kategorie", "Empfänger",
-                   "Verwendungszweck", "Fixkosten"]
+    out.columns = ["Datum", "Betrag", "Währung", "Kategorie", "Unterkategorie",
+                   "Empfänger", "Verwendungszweck", "Fixkosten"]
     # Semikolon + Dezimalkomma + BOM: öffnet sich in deutschem Excel korrekt.
     out.to_csv(ziel, index=False, sep=";", decimal=",", encoding="utf-8-sig")
     return len(out)
@@ -353,3 +456,71 @@ def kategorie_typ(name: str) -> str:
         if c.name == name:
             return c.typ
     return "ausgabe"
+
+
+# ---------------------------------------------------------------------------
+# Darstellung
+# ---------------------------------------------------------------------------
+
+def darstellung() -> str:
+    """"hell" | "dunkel" | "system"."""
+    wert = storage.einstellung("darstellung", "hell")
+    return wert if wert in ("hell", "dunkel", "system") else "hell"
+
+
+def darstellung_setzen(modus: str) -> None:
+    if modus not in ("hell", "dunkel", "system"):
+        raise ValueError(modus)
+    storage.einstellung_setzen("darstellung", modus)
+
+
+# ---------------------------------------------------------------------------
+# Vermögen
+# ---------------------------------------------------------------------------
+
+def vermoegen_uebersicht(heute: date | None = None) -> dict:
+    return vermoegen.uebersicht(heute)
+
+
+def konto_anlegen(name: str, art: str, iban: str = "") -> int:
+    if art not in vermoegen.ARTEN:
+        raise ValueError(f"Unbekannte Kontoart: {art}")
+    return storage.konto_anlegen(name, art, iban)
+
+
+def konto_aendern(konto_id: int, name: str, art: str, iban: str = "") -> None:
+    storage.konto_aendern(konto_id, name, art, iban)
+
+
+def konto_loeschen(konto_id: int) -> str:
+    storage.konto_loeschen(konto_id)
+    return "Konto und seine Kontostände gelöscht."
+
+
+def kontostand_eintragen(konto_id: int, datum: date, saldo: float) -> str:
+    storage.kontostaende_setzen(konto_id, [(datum, saldo)], "manuell")
+    return f"Kontostand {_euro(saldo)} zum {datum:%d.%m.%Y} gespeichert."
+
+
+def kontostand_loeschen(konto_id: int, datum: date) -> None:
+    storage.kontostand_loeschen(konto_id, datum)
+
+
+def kontostaende_liste(konto_id: int) -> list[dict]:
+    return [{"datum": date.fromisoformat(s["datum"]), "saldo": s["saldo"],
+             "quelle": s["quelle"]} for s in storage.kontostaende(konto_id)]
+
+
+def kontostaende_pruefen(pfad: str, produkt: str | None = None,
+                         endsaldo: float | None = None) -> vermoegen.DateiErgebnis:
+    with open(pfad, "rb") as fh:
+        return vermoegen.kontostaende_aus_datei(os.path.basename(pfad), fh.read(),
+                                                produkt, endsaldo)
+
+
+def kontostaende_uebernehmen(konto_id: int, ergebnis: vermoegen.DateiErgebnis) -> str:
+    n = storage.kontostaende_setzen(konto_id, ergebnis.staende, "datei")
+    if not n:
+        raise ValueError("Die Datei enthielt keine verwertbaren Kontostände.")
+    von, bis = ergebnis.staende[0][0], ergebnis.staende[-1][0]
+    return f"{n} Kontostände übernommen ({von:%d.%m.%Y} – {bis:%d.%m.%Y})."

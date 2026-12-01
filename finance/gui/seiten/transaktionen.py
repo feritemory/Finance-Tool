@@ -4,18 +4,33 @@ from __future__ import annotations
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QRectF,
                             QSortFilterProxyModel, Qt, QTimer, Signal)
-from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView,
-                               QLineEdit, QStyle, QStyledItemDelegate, QTableView)
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLineEdit, QMenu, QPushButton, QStyle,
+                               QStyledItemDelegate, QTableView, QWidget)
 
 from ... import service
 from ...categories import CATEGORY_NAMES, COLOR_MAP
 from .. import theme
 from ..widgets import Seite, euro, label
+from .aufteilen import AufteilenDialog
 
-SPALTEN = ["Datum", "Betrag", "Kategorie", "Empfänger", "Verwendungszweck", "Fixkosten"]
-DATUM, BETRAG, KATEGORIE, EMPFAENGER, ZWECK, FIX = range(6)
+SPALTEN = ["Datum", "Betrag", "Kategorie", "Unterkategorie", "Empfänger",
+           "Verwendungszweck", "Fixkosten"]
+DATUM, BETRAG, KATEGORIE, UNTER, EMPFAENGER, ZWECK, FIX = range(7)
 SORTIER = Qt.ItemDataRole.UserRole + 1
+KEINE = "— keine —"
+NEU = "+ Neue Unterkategorie …"
+
+
+def _kategorie_text(z: dict) -> str:
+    return f"Aufgeteilt · {len(z['teile'])} Teile" if z["teile"] else z["kategorie"]
+
+
+def _unter_text(z: dict) -> str:
+    if z["teile"]:
+        return "–"
+    return z["unterkategorie"]
 
 
 class Modell(QAbstractTableModel):
@@ -52,7 +67,8 @@ class Modell(QAbstractTableModel):
 
     def flags(self, index):
         f = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if index.column() == KATEGORIE:
+        aufgeteilt = bool(self.zeilen[index.row()]["teile"])
+        if index.column() in (KATEGORIE, UNTER) and not aufgeteilt:
             f |= Qt.ItemFlag.ItemIsEditable
         if index.column() == FIX:
             f |= Qt.ItemFlag.ItemIsUserCheckable
@@ -63,17 +79,22 @@ class Modell(QAbstractTableModel):
         c = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
             return {DATUM: z["datum"].strftime("%d.%m.%Y"), BETRAG: euro(z["betrag"]),
-                    KATEGORIE: z["kategorie"], EMPFAENGER: z["empfaenger"].strip(),
-                    ZWECK: z["zweck"], FIX: ""}[c]
+                    KATEGORIE: _kategorie_text(z), UNTER: _unter_text(z),
+                    EMPFAENGER: z["empfaenger"].strip(), ZWECK: z["zweck"], FIX: ""}[c]
         if role == Qt.ItemDataRole.EditRole and c == KATEGORIE:
             return z["kategorie"]
+        if role == Qt.ItemDataRole.EditRole and c == UNTER:
+            return z["unterkategorie"]
+        if role == Qt.ItemDataRole.UserRole:          # ganze Zeile (für Delegates)
+            return z
         if role == SORTIER:
             # Nur einfache Werte (Zahl/Text) – Qt kann Python-Tupel nicht
             # vergleichen und würde sonst willkürlich sortieren. Datum + ID als
             # eine Zahl, damit Buchungen vom selben Tag stabil bleiben.
             return {DATUM: z["datum"].toordinal() * 10_000_000 + z["id"],
                     BETRAG: z["betrag"],
-                    KATEGORIE: z["kategorie"], EMPFAENGER: z["empfaenger"].lower(),
+                    KATEGORIE: _kategorie_text(z), UNTER: _unter_text(z).lower(),
+                    EMPFAENGER: z["empfaenger"].lower(),
                     ZWECK: z["zweck"].lower(), FIX: int(z["fixkosten"])}[c]
         if role == Qt.ItemDataRole.CheckStateRole and c == FIX:
             return Qt.CheckState.Checked if z["fixkosten"] else Qt.CheckState.Unchecked
@@ -85,6 +106,11 @@ class Modell(QAbstractTableModel):
             return int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         if role == Qt.ItemDataRole.ToolTipRole and c in (EMPFAENGER, ZWECK):
             return z["empfaenger"].strip() if c == EMPFAENGER else z["zweck"]
+        if role == Qt.ItemDataRole.ToolTipRole and c in (KATEGORIE, UNTER) and z["teile"]:
+            return "<br>".join(
+                f"{euro(t['betrag'])} · {t['kategorie']}"
+                + (f" › {t['unterkategorie']}" if t["unterkategorie"] else "")
+                for t in z["teile"]) + "<br><i>Ändern: Rechtsklick → Aufteilung bearbeiten</i>"
         return None
 
     def setData(self, index, value, role=Qt.ItemDataRole.EditRole):  # noqa: N802
@@ -97,6 +123,15 @@ class Modell(QAbstractTableModel):
                 z["kategorie"] = value
                 self.dataChanged.emit(index, index)
                 self.geaendert.emit("Kategorie gespeichert", mit)
+                return True
+            if index.column() == UNTER and role == Qt.ItemDataRole.EditRole:
+                value = (value or "").strip()
+                if value == z["unterkategorie"]:
+                    return False
+                mit = service.unterkategorie_setzen(z["id"], value)
+                z["unterkategorie"] = value
+                self.dataChanged.emit(index, index)
+                self.geaendert.emit("Unterkategorie gespeichert", mit)
                 return True
             if index.column() == FIX and role == Qt.ItemDataRole.CheckStateRole:
                 an = Qt.CheckState(value) == Qt.CheckState.Checked
@@ -122,9 +157,19 @@ class KategorieAuswahl(QStyledItemDelegate):
             stil.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, p, option.widget)
         r = QRectF(option.rect).adjusted(10, 0, -10, 0)
         name = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        z = index.data(Qt.ItemDataRole.UserRole) or {}
         p.save()
         p.setRenderHint(p.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
+        if z.get("teile"):                     # aufgeteilt: Punkte der Teile
+            for i, t in enumerate(z["teile"][:3]):
+                p.setBrush(QColor(COLOR_MAP.get(t["kategorie"], theme.INK_FAINT)))
+                p.drawRoundedRect(QRectF(r.left() + i * 5, r.center().y() - 4.5, 9, 9), 3, 3)
+            p.setPen(QColor(theme.INK_SOFT))
+            text_r = r.adjusted(16 + 5 * min(len(z["teile"]) - 1, 2), 0, 0, 0)
+            p.drawText(text_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+            p.restore()
+            return
         p.setBrush(QColor(COLOR_MAP.get(name, theme.INK_FAINT)))
         p.drawRoundedRect(QRectF(r.left(), r.center().y() - 4.5, 9, 9), 3, 3)
         p.setPen(QColor(theme.INK))
@@ -152,12 +197,67 @@ class KategorieAuswahl(QStyledItemDelegate):
         model.setData(index, editor.currentText(), Qt.ItemDataRole.EditRole)
 
 
+class UnterkategorieAuswahl(QStyledItemDelegate):
+    """Unterkategorie-Zelle: Auswahl der Unterkategorien der Zeilen-Kategorie,
+    "keine" oder eine neue anlegen."""
+
+    def paint(self, p, option, index):
+        self.initStyleOption(option, index)
+        z = index.data(Qt.ItemDataRole.UserRole) or {}
+        stil = option.widget.style() if option.widget else None
+        text = option.text
+        option.text = ""
+        if stil:
+            stil.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, p, option.widget)
+        r = QRectF(option.rect).adjusted(10, 0, -10, 0)
+        p.save()
+        p.setPen(QColor(theme.INK if text and text != "–" else theme.INK_FAINT))
+        p.drawText(r.adjusted(0, 0, -16, 0),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight,
+                                                 int(r.width() - 16)))
+        if not z.get("teile"):
+            p.setPen(QColor(theme.INK_FAINT))
+            p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "▾")
+        p.restore()
+
+    def createEditor(self, parent, option, index):  # noqa: N802
+        z = index.data(Qt.ItemDataRole.UserRole)
+        box = QComboBox(parent)
+        box.addItem(KEINE, "")
+        for n in service.unterkategorien_fuer(z["kategorie"]):
+            box.addItem(n, n)
+        box.addItem(NEU, NEU)
+        box.setMaxVisibleItems(16)
+        box.activated.connect(lambda _i, b=box: (self.commitData.emit(b),
+                                                 self.closeEditor.emit(b)))
+        return box
+
+    def setEditorData(self, editor, index):  # noqa: N802
+        i = editor.findData(index.data(Qt.ItemDataRole.EditRole) or "")
+        editor.setCurrentIndex(max(i, 0))
+        QTimer.singleShot(0, editor.showPopup)
+
+    def setModelData(self, editor, model, index):  # noqa: N802
+        wert = editor.currentData()
+        if wert == NEU:
+            z = index.data(Qt.ItemDataRole.UserRole)
+            name, ok = QInputDialog.getText(
+                editor.window(), "Neue Unterkategorie",
+                f"Name der neuen Unterkategorie in „{z['kategorie']}“:")
+            if not ok or not name.strip():
+                return
+            wert = name.strip()
+        model.setData(index, wert, Qt.ItemDataRole.EditRole)
+
+
 class Transaktionen(Seite):
     def __init__(self, zustand):
         super().__init__(
             "Transaktionen",
             "Änderungen gelten für <b>alle Buchungen desselben Empfängers</b> und wirken "
-            "sofort in allen Bereichen. Kategorie per Klick ändern, Spaltenköpfe sortieren.")
+            "sofort in allen Bereichen. Kategorie und Unterkategorie per Klick ändern, "
+            "Rechtsklick auf eine Zeile zum Aufteilen.")
         self.zustand = zustand
 
         self.suche = QLineEdit()
@@ -166,7 +266,18 @@ class Transaktionen(Seite):
         self._such_timer = QTimer(self, singleShot=True, interval=250)
         self._such_timer.timeout.connect(self.aktualisieren)
         self.suche.textChanged.connect(lambda _t: self._such_timer.start())
-        self.hinzufuegen(self.suche)
+        self.b_aufteilen = QPushButton("Buchung aufteilen …")
+        self.b_aufteilen.setToolTip("Ausgewählte Buchung auf mehrere Kategorien verteilen "
+                                    "(auch per Rechtsklick auf eine Zeile).")
+        self.b_aufteilen.setEnabled(False)
+        self.b_aufteilen.clicked.connect(lambda: self._aufteilen(self._gewaehlt()))
+        oben = QWidget()
+        h = QHBoxLayout(oben)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(10)
+        h.addWidget(self.suche, 1)
+        h.addWidget(self.b_aufteilen)
+        self.hinzufuegen(oben)
 
         self.modell = Modell()
         self.modell.geaendert.connect(self._nach_aenderung)
@@ -178,6 +289,9 @@ class Transaktionen(Seite):
         t = QTableView()
         t.setModel(self.proxy)
         t.setItemDelegateForColumn(KATEGORIE, KategorieAuswahl(t))
+        t.setItemDelegateForColumn(UNTER, UnterkategorieAuswahl(t))
+        t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        t.customContextMenuRequested.connect(self._kontextmenue)
         t.setSortingEnabled(True)
         t.sortByColumn(DATUM, Qt.SortOrder.DescendingOrder)
         t.verticalHeader().setVisible(False)
@@ -195,12 +309,14 @@ class Transaktionen(Seite):
         kopf = t.horizontalHeader()
         kopf.setHighlightSections(False)
         kopf.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        for spalte, breite in ((DATUM, 104), (BETRAG, 112), (KATEGORIE, 250),
-                               (EMPFAENGER, 250), (FIX, 86)):
+        for spalte, breite in ((DATUM, 104), (BETRAG, 112), (KATEGORIE, 230),
+                               (UNTER, 170), (EMPFAENGER, 220), (FIX, 86)):
             t.setColumnWidth(spalte, breite)
         kopf.setSectionResizeMode(ZWECK, QHeaderView.ResizeMode.Stretch)
         t.setMinimumHeight(420)
         self.tabelle = t
+        t.selectionModel().selectionChanged.connect(
+            lambda *_a: self.b_aufteilen.setEnabled(self._gewaehlt() is not None))
         self.hinzufuegen(t, 12, dehnen=1)           # Tabelle füllt die Fensterhöhe
 
         self.info = label("", "Hinweis")
@@ -228,4 +344,36 @@ class Transaktionen(Seite):
         # Bewusst verzögert: Wir stecken hier noch mitten im Schließen der
         # Auswahlliste bzw. im Klick auf das Häkchen. Das Modell jetzt
         # zurückzusetzen, würde der Tabelle den Editor unter den Füßen wegziehen.
+        QTimer.singleShot(0, self.zustand.daten_geaendert.emit)
+
+    # ------------------------------------------------------------------
+    def _gewaehlt(self) -> dict | None:
+        zeilen = self.tabelle.selectionModel().selectedRows()
+        if not zeilen:
+            return None
+        return self.modell.zeilen[self.proxy.mapToSource(zeilen[0]).row()]
+
+    def _kontextmenue(self, pos) -> None:
+        index = self.tabelle.indexAt(pos)
+        if not index.isValid():
+            return
+        z = self.modell.zeilen[self.proxy.mapToSource(index).row()]
+        menue = QMenu(self)
+        if z["teile"]:
+            menue.addAction("Aufteilung bearbeiten …", lambda: self._aufteilen(z))
+            menue.addAction("Aufteilung aufheben", lambda: self._aufheben(z))
+        else:
+            menue.addAction("Buchung aufteilen …", lambda: self._aufteilen(z))
+        menue.exec(self.tabelle.viewport().mapToGlobal(pos))
+
+    def _aufteilen(self, z: dict | None) -> None:
+        if not z:
+            return
+        dlg = AufteilenDialog(self, z)
+        if dlg.exec():
+            self.zustand.melden(dlg.meldung)
+            QTimer.singleShot(0, self.zustand.daten_geaendert.emit)
+
+    def _aufheben(self, z: dict) -> None:
+        self.zustand.melden(service.aufteilung_aufheben(z["id"]))
         QTimer.singleShot(0, self.zustand.daten_geaendert.emit)

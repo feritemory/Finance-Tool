@@ -49,7 +49,7 @@ def _fuellen(t: QTableWidget, zeilen: list[dict]) -> None:
             if j in (3, 4):
                 item.setTextAlignment(rechts)
             if j == 5:
-                item.setForeground(QColor("#1c5cab" if z["manuell"] else theme.INK_SOFT))
+                item.setForeground(QColor(theme.AKZENT_TEXT if z["manuell"] else theme.INK_SOFT))
             t.setItem(i, j, item)
     # Tabelle so hoch wie ihr Inhalt – die Seite scrollt als Ganzes.
     t.setFixedHeight(t.horizontalHeader().height() + 34 * len(zeilen) + 4)

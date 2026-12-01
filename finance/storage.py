@@ -11,7 +11,7 @@ from datetime import date
 
 import pandas as pd
 
-from . import ml, paths
+from . import ml, paths, unterkategorien
 from .categories import BARGELD, CATEGORIES, UMBUCHUNG, UNCATEGORIZED
 from .categorize import categorize, regeln_ergaenzen
 from .iban import ist_gueltig, normalisieren
@@ -59,6 +59,50 @@ CREATE TABLE IF NOT EXISTS eigene_konten (
     iban         TEXT PRIMARY KEY,           -- normalisiert, ohne Leerzeichen
     hinzugefuegt TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Gelernte Unterkategorien je Händler und Hauptkategorie.
+CREATE TABLE IF NOT EXISTS merchant_sub (
+    merchant_key TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    subcategory  TEXT NOT NULL,
+    PRIMARY KEY (merchant_key, category)
+);
+
+-- Aufgeteilte Buchungen: die Teile ersetzen in allen Auswertungen den
+-- ursprünglichen Umsatz (z. B. 80 € Lebensmittel + 20 € Drogerie).
+CREATE TABLE IF NOT EXISTS aufteilungen (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tx_id       INTEGER NOT NULL,
+    position    INTEGER NOT NULL,
+    betrag      REAL NOT NULL,
+    category    TEXT NOT NULL,
+    subcategory TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_auft_tx ON aufteilungen(tx_id);
+
+-- Vermögensübersicht: Konten und ihre Kontostände.
+CREATE TABLE IF NOT EXISTS konten (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    art           TEXT NOT NULL,
+    iban          TEXT DEFAULT '',
+    aus_umsaetzen INTEGER DEFAULT 0,   -- 1 = Verlauf aus den importierten Umsätzen
+    kontonummer   TEXT DEFAULT '',
+    position      INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS kontostaende (
+    konto_id INTEGER NOT NULL,
+    datum    TEXT NOT NULL,
+    saldo    REAL NOT NULL,
+    quelle   TEXT DEFAULT 'manuell',
+    PRIMARY KEY (konto_id, datum)
+);
+
+-- Programmeinstellungen (z. B. Darstellung hell/dunkel).
+CREATE TABLE IF NOT EXISTS einstellungen (
+    schluessel TEXT PRIMARY KEY,
+    wert       TEXT
+);
 """
 
 # Stand des Datenbank-Schemas (PRAGMA user_version). Jede Erhöhung bringt
@@ -67,7 +111,8 @@ CREATE TABLE IF NOT EXISTS eigene_konten (
 # erhalten und werden nur behutsam ergänzt.
 #   1 = Version 2.0 (implizit 0 bei älteren Datenbanken)
 #   2 = Version 2.1: Kategorie "Bargeld", eigene Konten / Umbuchungen
-DB_VERSION = 2
+#   3 = Version 2.2: Unterkategorien, Aufteilungen, Vermögen, Einstellungen
+DB_VERSION = 3
 
 # Datenbanken, die in diesem Programmlauf schon geprüft/migriert wurden.
 _gepruefte_dbs: set[str] = set()
@@ -93,7 +138,9 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         # Leichte Migration: fehlende Spalten in bestehenden DBs ergänzen.
         existing = {row[1] for row in conn.execute("PRAGMA table_info(transactions)")}
-        for col, ddl in (("bic", "bic TEXT"),):
+        for col, ddl in (("bic", "bic TEXT"),
+                         ("subcategory", "subcategory TEXT DEFAULT ''"),
+                         ("subcategory_manual", "subcategory_manual INTEGER DEFAULT 0")):
             if col not in existing:
                 conn.execute(f"ALTER TABLE transactions ADD COLUMN {ddl}")
         # Umbenannte Kategorien aus älteren Versionen nachziehen.
@@ -142,6 +189,34 @@ def _migrieren(conn: sqlite3.Connection, von: int) -> None:
     """Einmalige Datenanpassungen beim Update auf eine neue Version."""
     if von < 2:
         _migration_bargeld(conn)
+    if von < 3:
+        _unterkategorien_neu(conn)
+
+
+def _gelernte_subs(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+    return {(r[0], r[1]): r[2] for r in conn.execute(
+        "SELECT merchant_key, category, subcategory FROM merchant_sub")}
+
+
+def _unterkategorien_neu(conn: sqlite3.Connection, ids: list[int] | None = None) -> int:
+    """Bestimmt die Unterkategorie aller (bzw. der angegebenen) Umsätze neu,
+    sofern sie nicht vom Benutzer gesetzt wurde. Rückgabe: Anzahl Zeilen."""
+    gelernt = _gelernte_subs(conn)
+    sql = ("SELECT id, counterparty, description, booking_text, iban, bic, category "
+           "FROM transactions WHERE COALESCE(subcategory_manual, 0)=0")
+    zeilen = conn.execute(sql).fetchall()
+    if ids is not None:
+        auswahl = set(ids)
+        zeilen = [r for r in zeilen if r["id"] in auswahl]
+    for r in zeilen:
+        key = merchant_key(r["counterparty"], r["description"], r["booking_text"],
+                           r["bic"] or "")
+        sub = unterkategorien.bestimmen(r["category"] or "", key, gelernt,
+                                        r["counterparty"] or "", r["description"] or "",
+                                        r["booking_text"] or "", r["iban"] or "",
+                                        r["bic"] or "")
+        conn.execute("UPDATE transactions SET subcategory=? WHERE id=?", (sub, r["id"]))
+    return len(zeilen)
 
 
 def _migration_bargeld(conn: sqlite3.Connection) -> None:
@@ -262,8 +337,8 @@ def _konto_eintragen(iban: str) -> int:
         # Gilt rückwirkend für alle Buchungen mit diesem Gegenkonto – auch für
         # bisher manuell eingeordnete: Das Hinterlegen ist die bewusstere Wahl.
         cur = conn.execute(
-            f"UPDATE transactions SET category=?, category_manual=0 WHERE {_IBAN_GLEICH}",
-            (UMBUCHUNG, iban))
+            f"UPDATE transactions SET category=?, category_manual=0, subcategory='', "
+            f"subcategory_manual=0 WHERE {_IBAN_GLEICH}", (UMBUCHUNG, iban))
         return cur.rowcount
 
 
@@ -312,21 +387,26 @@ def add_transactions(transactions: list[Transaction]) -> tuple[int, int]:
     inserted = skipped = 0
     with _connect() as conn:
         eigene = _eigene_ibans(conn)
+        gelernt_sub = _gelernte_subs(conn)
         for t in transactions:
             category = categorize(t.counterparty, t.description, t.booking_text,
                                   t.amount, t.iban, t.bic, learned, model,
                                   eigene_ibans=eigene)
+            sub = unterkategorien.bestimmen(
+                category, merchant_key(t.counterparty, t.description, t.booking_text, t.bic),
+                gelernt_sub, t.counterparty, t.description, t.booking_text, t.iban, t.bic)
             try:
                 conn.execute(
                     """INSERT INTO transactions
                        (dedup_hash, date, value_date, amount, currency, counterparty,
-                        iban, bic, description, booking_text, category, source)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        iban, bic, description, booking_text, category, subcategory,
+                        source)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         t.dedup_hash(), t.date.isoformat(),
                         t.value_date.isoformat() if t.value_date else None,
                         t.amount, t.currency, t.counterparty, t.iban, t.bic,
-                        t.description, t.booking_text, category, t.source,
+                        t.description, t.booking_text, category, sub, t.source,
                     ),
                 )
                 inserted += 1
@@ -358,19 +438,40 @@ def learn_merchant(merchant: str, category: str) -> None:
         )
 
 
-def load_dataframe() -> pd.DataFrame:
+def load_dataframe(aufteilen: bool = True) -> pd.DataFrame:
+    """Alle Umsätze als DataFrame.
+
+    Mit ``aufteilen`` (Standard) werden aufgeteilte Umsätze durch ihre Teile
+    ersetzt: gleiche ``id``, eigener Betrag, eigene (Unter-)Kategorie und
+    ``teil`` = Position (sonst -1). So zählen alle Auswertungen automatisch
+    mit den Teilbeträgen.
+    """
     init_db()
     with _connect() as conn:
         df = pd.read_sql_query("SELECT * FROM transactions", conn)
+        teile = pd.read_sql_query(
+            "SELECT tx_id, position AS teil, betrag, category AS t_category, "
+            "subcategory AS t_subcategory FROM aufteilungen", conn)
     if df.empty:
         return _empty_frame()
+    df["subcategory"] = df["subcategory"].fillna("")
+    df["teil"] = -1
+    df["aufgeteilt"] = df["id"].isin(set(teile["tx_id"]))
+    if aufteilen and not teile.empty:
+        eltern = df[df["aufgeteilt"]].drop(columns=["teil"])
+        stuecke = teile.merge(eltern, left_on="tx_id", right_on="id")
+        stuecke["amount"] = stuecke["betrag"]
+        stuecke["category"] = stuecke["t_category"]
+        stuecke["subcategory"] = stuecke["t_subcategory"].fillna("")
+        stuecke = stuecke[df.columns]
+        df = pd.concat([df[~df["aufgeteilt"]], stuecke], ignore_index=True)
     df["date"] = pd.to_datetime(df["date"])
     df["value_date"] = pd.to_datetime(df["value_date"], errors="coerce")
     df["amount"] = df["amount"].astype(float)
     df["year"] = df["date"].dt.year
     df["month"] = df["date"].dt.to_period("M").astype(str)
     df["day"] = df["date"].dt.date
-    return df.sort_values("date").reset_index(drop=True)
+    return df.sort_values(["date", "id", "teil"]).reset_index(drop=True)
 
 
 def _empty_frame() -> pd.DataFrame:
@@ -378,7 +479,8 @@ def _empty_frame() -> pd.DataFrame:
         "id", "dedup_hash", "date", "value_date", "amount", "currency",
         "counterparty", "iban", "bic", "description", "booking_text", "category",
         "category_manual", "is_recurring", "recurring_manual", "source",
-        "imported_at", "year", "month", "day",
+        "imported_at", "subcategory", "subcategory_manual", "teil", "aufgeteilt",
+        "year", "month", "day",
     ]
     return pd.DataFrame(columns=cols)
 
@@ -392,9 +494,13 @@ def update_category(tx_id: int, category: str, manual: bool = True,
     Händlers übertragen. Rückgabe: Anzahl zusätzlich angepasster Umsätze.
     """
     also = 0
+    geaendert = [tx_id]
     with _connect() as conn:
+        # Neue Hauptkategorie → bisherige (auch manuelle) Unterkategorie passt
+        # nicht mehr; sie wird für die neue Kategorie neu bestimmt.
         conn.execute(
-            "UPDATE transactions SET category=?, category_manual=? WHERE id=?",
+            "UPDATE transactions SET category=?, category_manual=?, "
+            "subcategory_manual=0 WHERE id=?",
             (category, 1 if manual else 0, tx_id),
         )
         if manual and learn:
@@ -427,8 +533,216 @@ def update_category(tx_id: int, category: str, manual: bool = True,
                                         o["booking_text"], o["bic"] or "") == key:
                             conn.execute("UPDATE transactions SET category=? WHERE id=?",
                                          (category, o["id"]))
+                            geaendert.append(o["id"])
                             also += 1
+        _unterkategorien_neu(conn, geaendert)
     return also
+
+
+def set_subcategory(tx_id: int, sub: str) -> int:
+    """Setzt die Unterkategorie eines Umsatzes ("" = keine), merkt sie sich
+    für den Händler und überträgt sie auf dessen übrige Umsätze derselben
+    Kategorie. Rückgabe: Anzahl zusätzlich angepasster Umsätze."""
+    sub = (sub or "").strip()
+    also = 0
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT counterparty, description, booking_text, bic, category "
+            "FROM transactions WHERE id=?", (tx_id,)).fetchone()
+        if not row:
+            return 0
+        conn.execute(
+            "UPDATE transactions SET subcategory=?, subcategory_manual=1, "
+            "category_manual=1 WHERE id=?", (sub, tx_id))
+        key = merchant_key(row["counterparty"], row["description"],
+                           row["booking_text"], row["bic"] or "")
+        if not key:
+            return 0
+        conn.execute(
+            """INSERT INTO merchant_sub (merchant_key, category, subcategory)
+               VALUES (?, ?, ?)
+               ON CONFLICT(merchant_key, category) DO UPDATE SET
+                   subcategory=excluded.subcategory""",
+            (key, row["category"], sub))
+        others = conn.execute(
+            "SELECT id, counterparty, description, booking_text, bic FROM transactions "
+            "WHERE id!=? AND category=? AND COALESCE(subcategory_manual,0)=0",
+            (tx_id, row["category"])).fetchall()
+        for o in others:
+            if merchant_key(o["counterparty"], o["description"], o["booking_text"],
+                            o["bic"] or "") == key:
+                conn.execute("UPDATE transactions SET subcategory=? WHERE id=?",
+                             (sub, o["id"]))
+                also += 1
+    return also
+
+
+def subcategories_in_use() -> dict[str, set[str]]:
+    """Alle verwendeten Unterkategorien je Kategorie (inkl. selbst angelegter)."""
+    init_db()
+    ergebnis: dict[str, set[str]] = {}
+    with _connect() as conn:
+        for sql in ("SELECT DISTINCT category, subcategory FROM transactions",
+                    "SELECT DISTINCT category, subcategory FROM aufteilungen",
+                    "SELECT DISTINCT category, subcategory FROM merchant_sub"):
+            for kat, sub in conn.execute(sql):
+                if kat and sub:
+                    ergebnis.setdefault(kat, set()).add(sub)
+    return ergebnis
+
+
+# ---------------------------------------------------------------------------
+# Aufteilungen
+# ---------------------------------------------------------------------------
+
+def aufteilung(tx_id: int) -> list[dict]:
+    init_db()
+    with _connect() as conn:
+        return [dict(betrag=r["betrag"], kategorie=r["category"],
+                     unterkategorie=r["subcategory"] or "")
+                for r in conn.execute(
+                    "SELECT betrag, category, subcategory FROM aufteilungen "
+                    "WHERE tx_id=? ORDER BY position", (tx_id,))]
+
+
+def aufteilung_setzen(tx_id: int, teile: list[dict]) -> None:
+    """Teilt einen Umsatz auf. ``teile``: [{betrag, kategorie, unterkategorie}].
+
+    Die Teile müssen dasselbe Vorzeichen wie der Umsatz haben und sich auf
+    den Cent genau zum Umsatzbetrag summieren.
+    """
+    init_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT amount FROM transactions WHERE id=?",
+                           (tx_id,)).fetchone()
+        if not row:
+            raise ValueError("Umsatz nicht gefunden.")
+        gesamt = round(row["amount"], 2)
+        teile = [t for t in teile if round(float(t["betrag"]), 2) != 0]
+        if len(teile) < 2:
+            raise ValueError("Eine Aufteilung braucht mindestens zwei Teile.")
+        for t in teile:
+            b = round(float(t["betrag"]), 2)
+            if (b > 0) != (gesamt > 0):
+                raise ValueError("Alle Teile müssen dasselbe Vorzeichen wie der Umsatz haben.")
+            if t["kategorie"] not in {c.name for c in CATEGORIES}:
+                raise ValueError(f"Unbekannte Kategorie: {t['kategorie']}")
+        summe = round(sum(round(float(t["betrag"]), 2) for t in teile), 2)
+        if abs(summe - gesamt) > 0.005:
+            raise ValueError(f"Die Teile ergeben {summe:.2f} statt {gesamt:.2f}.")
+        conn.execute("DELETE FROM aufteilungen WHERE tx_id=?", (tx_id,))
+        for i, t in enumerate(teile):
+            conn.execute(
+                "INSERT INTO aufteilungen (tx_id, position, betrag, category, subcategory) "
+                "VALUES (?,?,?,?,?)",
+                (tx_id, i, round(float(t["betrag"]), 2), t["kategorie"],
+                 (t.get("unterkategorie") or "").strip()))
+
+
+def aufteilung_entfernen(tx_id: int) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM aufteilungen WHERE tx_id=?", (tx_id,))
+
+
+# ---------------------------------------------------------------------------
+# Einstellungen
+# ---------------------------------------------------------------------------
+
+def einstellung(schluessel: str, standard: str = "") -> str:
+    init_db()
+    with _connect() as conn:
+        r = conn.execute("SELECT wert FROM einstellungen WHERE schluessel=?",
+                         (schluessel,)).fetchone()
+    return r["wert"] if r and r["wert"] is not None else standard
+
+
+def einstellung_setzen(schluessel: str, wert: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO einstellungen (schluessel, wert) VALUES (?, ?) "
+            "ON CONFLICT(schluessel) DO UPDATE SET wert=excluded.wert",
+            (schluessel, wert))
+
+
+# ---------------------------------------------------------------------------
+# Konten & Kontostände (Vermögensübersicht)
+# ---------------------------------------------------------------------------
+
+def konten() -> list[dict]:
+    init_db()
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, name, art, iban, aus_umsaetzen, kontonummer, position "
+            "FROM konten ORDER BY position, id")]
+
+
+def konto_anlegen(name: str, art: str, iban: str = "", aus_umsaetzen: bool = False,
+                  kontonummer: str = "") -> int:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Bitte einen Namen für das Konto angeben.")
+    init_db()
+    with _connect() as conn:
+        pos = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM konten").fetchone()[0]
+        cur = conn.execute(
+            "INSERT INTO konten (name, art, iban, aus_umsaetzen, kontonummer, position) "
+            "VALUES (?,?,?,?,?,?)",
+            (name, art, normalisieren(iban), 1 if aus_umsaetzen else 0, kontonummer, pos))
+        return int(cur.lastrowid)
+
+
+def konto_aendern(konto_id: int, name: str, art: str, iban: str = "") -> None:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Bitte einen Namen für das Konto angeben.")
+    with _connect() as conn:
+        conn.execute("UPDATE konten SET name=?, art=?, iban=? WHERE id=?",
+                     (name, art, normalisieren(iban), konto_id))
+
+
+def konto_setzen_feld(konto_id: int, feld: str, wert) -> None:
+    if feld not in {"kontonummer", "aus_umsaetzen"}:
+        raise ValueError(feld)
+    with _connect() as conn:
+        conn.execute(f"UPDATE konten SET {feld}=? WHERE id=?", (wert, konto_id))
+
+
+def konto_loeschen(konto_id: int) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM kontostaende WHERE konto_id=?", (konto_id,))
+        conn.execute("DELETE FROM konten WHERE id=?", (konto_id,))
+
+
+def kontostaende(konto_id: int | None = None) -> list[dict]:
+    init_db()
+    sql = "SELECT konto_id, datum, saldo, quelle FROM kontostaende"
+    args: tuple = ()
+    if konto_id is not None:
+        sql += " WHERE konto_id=?"
+        args = (konto_id,)
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(sql + " ORDER BY datum", args)]
+
+
+def kontostaende_setzen(konto_id: int, staende: list[tuple[date, float]],
+                        quelle: str = "manuell") -> int:
+    """Speichert Kontostände (ein Wert je Tag; vorhandene werden ersetzt)."""
+    init_db()
+    with _connect() as conn:
+        for datum, saldo in staende:
+            conn.execute(
+                "INSERT INTO kontostaende (konto_id, datum, saldo, quelle) VALUES (?,?,?,?) "
+                "ON CONFLICT(konto_id, datum) DO UPDATE SET saldo=excluded.saldo, "
+                "quelle=excluded.quelle",
+                (konto_id, datum.isoformat(), round(float(saldo), 2), quelle))
+    return len(staende)
+
+
+def kontostand_loeschen(konto_id: int, datum: date) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM kontostaende WHERE konto_id=? AND datum=?",
+                     (konto_id, datum.isoformat()))
 
 
 def set_recurring(tx_id: int, recurring: bool, manual: bool = True) -> int:
@@ -505,6 +819,7 @@ def recategorize_all(ml_threshold: float = ml.DEFAULT_THRESHOLD) -> int:
                              ml_threshold, eigene_ibans=eigene)
             conn.execute("UPDATE transactions SET category=? WHERE id=?", (cat, r["id"]))
             n += 1
+        _unterkategorien_neu(conn)
     return n
 
 
@@ -523,7 +838,8 @@ def train_model() -> dict:
     with _connect() as conn:
         rows = conn.execute(
             "SELECT counterparty, description, booking_text, category, category_manual "
-            "FROM transactions WHERE amount < 0 AND category IN "
+            "FROM transactions WHERE amount < 0 "
+            "AND id NOT IN (SELECT tx_id FROM aufteilungen) AND category IN "
             "(%s)" % ",".join("?" * len(_EXPENSE_CATS)),
             _EXPENSE_CATS,
         ).fetchall()
@@ -547,6 +863,7 @@ def count() -> int:
 def clear_all() -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM transactions")
+        conn.execute("DELETE FROM aufteilungen")
 
 
 def count_demo() -> int:
@@ -562,6 +879,7 @@ def clear_demo() -> int:
     """Entfernt nur die Demo-Buchungen, echte importierte Umsätze bleiben erhalten."""
     with _connect() as conn:
         cur = conn.execute("DELETE FROM transactions WHERE source='sample'")
+        conn.execute("DELETE FROM aufteilungen WHERE tx_id NOT IN (SELECT id FROM transactions)")
         return cur.rowcount
 
 

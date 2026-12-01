@@ -14,6 +14,11 @@ class Zustand(QObject):
     filter_geaendert = Signal()
     #: Kurzmeldung anzeigen (Text, ist_fehler).
     meldung = Signal(str, bool)
+    #: Darstellung umstellen ("hell" | "dunkel" | "system").
+    darstellung_geaendert = Signal(str)
+    #: Eine Seite möchte den Filter setzen (Kategorie, Unterkategorie) –
+    #: z. B. Klick auf einen Balken in der Übersicht.
+    filter_anfordern = Signal(str, str)
 
     def __init__(self):
         super().__init__()

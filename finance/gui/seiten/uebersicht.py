@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHeaderView, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ... import service
-from ...categories import COLOR_MAP, SERIES_COLORS
+from ...categories import COLOR_MAP, SERIES_COLORS, unterkategorie_farben
 from .. import theme
 from ..charts import BalkenWaagerecht, Gestapelt, GruppierteBalken, Linie
-from ..widgets import (Aufklapper, Karte, KpiReihe, Segment, Seite, euro, label)
+from ..widgets import (Aufklapper, Karte, KpiReihe, Segment, Seite, euro, label,
+                       neu_polieren)
 
 
 class Uebersicht(Seite):
@@ -45,6 +46,23 @@ class Uebersicht(Seite):
         v = QVBoxLayout(self.inhalt_box)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
+
+        # Frei verfügbar im Monat
+        self.frei_karte = Karte("Frei verfügbar")
+        zeile = QHBoxLayout()
+        zeile.setSpacing(16)
+        self.frei_wert = label("–", "Gross")
+        zeile.addWidget(self.frei_wert, 0, Qt.AlignmentFlag.AlignBottom)
+        self.frei_tag = label("", "Hinweis")
+        zeile.addWidget(self.frei_tag, 0, Qt.AlignmentFlag.AlignBottom)
+        zeile.addStretch(1)
+        self.frei_karte.v.addLayout(zeile)
+        self.frei_rechnung = self.frei_karte.add(label("", "Rechnung", umbruch=True))
+        self.frei_offen = label("", "Hinweis", umbruch=True)
+        self.frei_aufklapper = Aufklapper("Noch offene Zahlungen", self.frei_offen)
+        self.frei_karte.add(self.frei_aufklapper)
+        v.addWidget(self.frei_karte)
+        v.addSpacing(22)
 
         v.addWidget(label("GESAMT IM GEWÄHLTEN ZEITRAUM", "KpiLabel"))
         v.addSpacing(8)
@@ -86,9 +104,12 @@ class Uebersicht(Seite):
         k_saldo = Karte("Saldo je Zeitraum")
         k_saldo.add(label("Einnahmen abzüglich Ausgaben und Sparen.", "Hinweis"))
         self.saldo = k_saldo.add(Linie())
-        k_kat = Karte("Ausgaben nach Kategorie")
-        self.kategorien = k_kat.add(BalkenWaagerecht())
-        k_kat.v.addStretch(1)
+        self.k_kat = Karte("Ausgaben nach Kategorie")
+        self.kat_hinweis = self.k_kat.add(label("", "Hinweis", umbruch=True))
+        self.kategorien = self.k_kat.add(BalkenWaagerecht())
+        self.kategorien.geklickt.connect(self._balken_geklickt)
+        self.k_kat.v.addStretch(1)
+        k_kat = self.k_kat
         raster.addWidget(k_saldo, 0, 0)            # gleiche Höhe wie die Nachbarkarte
         raster.addWidget(k_kat, 0, 1)
         raster.setColumnStretch(0, 1)
@@ -100,6 +121,7 @@ class Uebersicht(Seite):
                                    self.verlauf_art)
         self.seg_verlauf.geaendert.connect(self._verlauf_geaendert)
         k_verlauf = Karte("Kategorien im Zeitverlauf", self.seg_verlauf)
+        self.k_verlauf = k_verlauf
         self.verlauf = k_verlauf.add(Gestapelt())
         v.addSpacing(20)
         v.addWidget(k_verlauf)
@@ -119,14 +141,62 @@ class Uebersicht(Seite):
         self.verlauf_art = wert
         self._verlauf_zeichnen()
 
+    def _balken_geklickt(self, name: str) -> None:
+        """Drill-down: Kategorie → ihre Unterkategorien → deren Umsätze."""
+        f = self.zustand.filter
+        if self._daten and self._daten["ebene"] == "category":
+            self.zustand.filter_anfordern.emit(name, "")
+        elif f.kategorie and name != f.unterkategorie:
+            self.zustand.filter_anfordern.emit(f.kategorie, name)
+
+    def _frei_zeigen(self, fr: dict | None) -> None:
+        self.frei_karte.setVisible(fr is not None)
+        if fr is None:
+            return
+        self.frei_karte.titel.setText(
+            ("Frei verfügbar im " if fr["laufend"] else "Übrig im ") + fr["monat_text"])
+        self.frei_wert.setText(euro(fr["frei"]))
+        self.frei_wert.setProperty("negativ", "true" if fr["frei"] < 0 else "false")
+        neu_polieren(self.frei_wert)
+        if fr["pro_tag"] is not None and fr["tage_rest"] > 0:
+            self.frei_tag.setText(
+                f"≈ <b>{euro(max(fr['pro_tag'], 0))}</b> pro Tag für die restlichen "
+                f"{fr['tage_rest']} {'Tag' if fr['tage_rest'] == 1 else 'Tage'}")
+        else:
+            self.frei_tag.setText("")
+        teile = [f"Einnahmen {euro(fr['einnahmen'])}"
+                 + (" <i>(erwartet)</i>" if fr["einnahmen_geschaetzt"] else ""),
+                 f"Ausgaben bisher {euro(fr['ausgaben'])}",
+                 f"Sparen {euro(fr['sparen'])}"]
+        offen = fr["fix_offen"] + fr["spar_offen"]
+        if fr["laufend"]:
+            teile.append(f"noch offene Fixkosten & Sparraten {euro(offen)}")
+        self.frei_rechnung.setText("  −  ".join(teile))
+        if fr["einnahmen_geschaetzt"]:
+            self.frei_rechnung.setToolTip(
+                f"Bisher eingegangen: {euro(fr['einnahmen_ist'])}. Bis zum typischen "
+                "Monatswert (Median der letzten Monate) wird mit weiteren Einnahmen "
+                "gerechnet – z. B. dem Gehalt am Monatsende.")
+        else:
+            self.frei_rechnung.setToolTip("")
+        self.frei_aufklapper.setVisible(bool(fr["offen"]))
+        self.frei_aufklapper.titel_setzen(f"Noch offene Zahlungen ({len(fr['offen'])})")
+        self.frei_offen.setText("<br>".join(
+            f"{o['name']} · {o['rhythmus']}{' · Sparen' if o['sparen'] else ''}: "
+            f"<b>{euro(o['betrag'])}</b>" for o in fr["offen"]))
+
     def aktualisieren(self) -> None:
         d = service.uebersicht(self.zustand.filter, self.aufloesung)
         self._daten = d
         hat = bool(d["reihen"])
         self.leer.setVisible(not hat)
         self.inhalt_box.setVisible(hat)
-        if not hat:
+        self._frei_zeigen(d.get("frei"))
+        if not d.get("frei") and not hat:
             return
+        if not hat:
+            self.leer.setVisible(False)
+            self.inhalt_box.setVisible(True)
 
         s, a = d["summe"], d["schnitt"]
         self.kpi_summe.setzen([("Einnahmen", s["einnahmen"]), ("Ausgaben", s["ausgaben"]),
@@ -169,9 +239,23 @@ class Uebersicht(Seite):
 
         self.saldo.setzen(perioden, [r["saldo"] for r in reihen])
         gesamt = sum(k["betrag"] for k in d["ausgaben_kategorien"])
+        f = self.zustand.filter
+        if d["ebene"] == "subcategory":
+            farben = unterkategorie_farben(d["unterkategorien"])
+            self.k_kat.titel.setText(f"{f.kategorie} nach Unterkategorie")
+            self.k_verlauf.titel.setText("Unterkategorien im Zeitverlauf")
+            self.kat_hinweis.setText(
+                "Klick auf eine Unterkategorie filtert danach. Zurück zu allen "
+                "Kategorien: links im Filter „Alle Kategorien“ wählen.")
+        else:
+            farben = COLOR_MAP
+            self.k_kat.titel.setText("Ausgaben nach Kategorie")
+            self.k_verlauf.titel.setText("Kategorien im Zeitverlauf")
+            self.kat_hinweis.setText("Klick auf eine Kategorie zeigt ihre Unterkategorien.")
+        self._farben = farben
         self.kategorien.setzen([{"label": k["kategorie"], "wert": k["betrag"],
-                                 "farbe": COLOR_MAP.get(k["kategorie"], theme.INK_FAINT)}
-                                for k in d["ausgaben_kategorien"]], gesamt)
+                                 "farbe": farben.get(k["kategorie"], theme.INK_FAINT)}
+                                for k in d["ausgaben_kategorien"]], gesamt, klickbar=True)
         self._verlauf_zeichnen()
 
     def _verlauf_zeichnen(self) -> None:
@@ -179,4 +263,5 @@ class Uebersicht(Seite):
             return
         v = self._daten["verlauf_ausgaben" if self.verlauf_art == "ausgaben"
                         else "verlauf_einnahmen"]
-        self.verlauf.setzen(v["perioden"], v["kategorien"], v["werte"], COLOR_MAP)
+        self.verlauf.setzen(v["perioden"], v["kategorien"], v["werte"],
+                            getattr(self, "_farben", COLOR_MAP))

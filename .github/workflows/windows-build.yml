@@ -55,5 +55,6 @@ jobs:
           path: |
             dist/selbsttest.txt
             dist/selbsttest.png
+            dist/selbsttest-dunkel.png
           if-no-files-found: ignore
           retention-days: 30

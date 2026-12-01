@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QHBoxLayout,
-                               QMainWindow, QPushButton, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame,
+                               QHBoxLayout, QMainWindow, QPushButton,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import paths, service
 from ..categories import CATEGORY_NAMES
@@ -15,6 +15,8 @@ from .seiten.fixkosten import Fixkosten
 from .seiten.importieren import Importieren
 from .seiten.transaktionen import Transaktionen
 from .seiten.uebersicht import Uebersicht
+from .seiten.vermoegen import Vermoegen
+from . import theme
 from .widgets import Toast, label
 from .zustand import Zustand
 
@@ -22,6 +24,7 @@ NAVIGATION = [
     ("uebersicht", "▤", "Übersicht"),
     ("fixkosten", "↻", "Fixkosten"),
     ("transaktionen", "≡", "Transaktionen"),
+    ("vermoegen", "◔", "Vermögen"),
     ("import", "↓", "Import"),
     ("einstellungen", "⚙", "Einstellungen"),
 ]
@@ -49,6 +52,7 @@ class Hauptfenster(QMainWindow):
             "uebersicht": Uebersicht(self.zustand),
             "fixkosten": Fixkosten(self.zustand),
             "transaktionen": Transaktionen(self.zustand),
+            "vermoegen": Vermoegen(self.zustand),
             "import": Importieren(self.zustand),
             "einstellungen": Einstellungen(self.zustand),
         }
@@ -60,15 +64,23 @@ class Hauptfenster(QMainWindow):
         self.toast = Toast(zentral)
         self.zustand.meldung.connect(self.toast.zeigen)
         self.zustand.daten_geaendert.connect(self._stammdaten_laden)
+        self.zustand.darstellung_geaendert.connect(self.darstellung_anwenden)
+        self.zustand.filter_anfordern.connect(self.filter_setzen)
         self._stammdaten_laden()
+        # "Wie Windows": Umschalten im System sofort übernehmen.
+        try:
+            QApplication.styleHints().colorSchemeChanged.connect(self._system_wechsel)
+        except AttributeError:
+            pass
 
-        # Strg+1 … Strg+5 wechseln die Seiten
+        # Strg+1 … Strg+6 wechseln die Seiten
         for i, (schluessel, *_r) in enumerate(NAVIGATION, start=1):
             QShortcut(QKeySequence(f"Ctrl+{i}"), self,
                       activated=lambda s=schluessel: self.zeige(s))
 
     # ------------------------------------------------------------------
     def _seitenleiste(self) -> QFrame:
+        self._sperre = True                 # Signale beim Aufbau ignorieren
         leiste = QFrame()
         leiste.setObjectName("Seitenleiste")
         leiste.setFixedWidth(250)
@@ -76,8 +88,9 @@ class Hauptfenster(QMainWindow):
         v.setContentsMargins(12, 18, 12, 14)
         v.setSpacing(1)
 
-        marke = label('<span style="color:#2a78d6">◧</span>&nbsp; Finance-Tool', "Marke")
-        v.addWidget(marke)
+        self.marke = label("", "Marke")
+        self._marke_faerben()
+        v.addWidget(self.marke)
         v.addSpacing(16)
 
         self.nav = QButtonGroup(self)
@@ -103,8 +116,10 @@ class Hauptfenster(QMainWindow):
         v.addSpacing(8)
 
         self.f_jahr, self.f_monat, self.f_kategorie = QComboBox(), QComboBox(), QComboBox()
+        self.f_unter = QComboBox()
         for name, box in (("Jahr", self.f_jahr), ("Monat", self.f_monat),
-                          ("Kategorie", self.f_kategorie)):
+                          ("Kategorie", self.f_kategorie),
+                          ("Unterkategorie", self.f_unter)):
             v.addWidget(label(name, "Feldname"))
             v.addSpacing(4)
             rahmen = QHBoxLayout()
@@ -117,7 +132,10 @@ class Hauptfenster(QMainWindow):
             self.f_kategorie.addItem(k, k)
         self.f_jahr.currentIndexChanged.connect(self._jahr_geaendert)
         self.f_monat.currentIndexChanged.connect(self._filter_geaendert)
-        self.f_kategorie.currentIndexChanged.connect(self._filter_geaendert)
+        self.f_kategorie.currentIndexChanged.connect(self._kategorie_geaendert)
+        self.f_unter.currentIndexChanged.connect(self._filter_geaendert)
+        self.f_unter.addItem("Alle", "")
+        self.f_unter.setEnabled(False)
 
         v.addStretch(1)
         trenner2 = QFrame()
@@ -130,6 +148,56 @@ class Hauptfenster(QMainWindow):
         return leiste
 
     # ------------------------------------------------------------------
+    def _marke_faerben(self) -> None:
+        self.marke.setText(f'<span style="color:{theme.AKZENT}">◧</span>&nbsp; Finance-Tool')
+
+    def darstellung_anwenden(self, modus: str) -> None:
+        """Hell/Dunkel sofort umschalten: Stylesheet, Palette, Diagrammfarben."""
+        self._modus = modus
+        theme.anwenden(QApplication.instance(), modus)
+        self._marke_faerben()
+        # Seiten neu zeichnen lassen (Diagramme holen sich dabei die neuen Farben).
+        self.zustand.daten_geaendert.emit()
+
+    def _system_wechsel(self, *_a) -> None:
+        if getattr(self, "_modus", service.darstellung()) == "system":
+            self.darstellung_anwenden("system")
+
+    def filter_setzen(self, kategorie: str, unterkategorie: str = "") -> None:
+        """Filter von außen setzen (Drill-down aus der Übersicht)."""
+        i = self.f_kategorie.findData(kategorie)
+        if i < 0:
+            return
+        self._sperre = True
+        self.f_kategorie.setCurrentIndex(i)
+        self._unter_fuellen()
+        j = self.f_unter.findData(unterkategorie)
+        self.f_unter.setCurrentIndex(j if j >= 0 else 0)
+        self._sperre = False
+        self._filter_uebernehmen()
+
+    def _unter_fuellen(self) -> None:
+        kat = self.f_kategorie.currentData() or ""
+        alt = self.zustand.filter.unterkategorie
+        self.f_unter.clear()
+        self.f_unter.addItem("Alle", "")
+        if kat:
+            for n in service.unterkategorien_fuer(kat):
+                self.f_unter.addItem(n, n)
+            self.f_unter.addItem("Ohne Unterkategorie", "Ohne Unterkategorie")
+        i = self.f_unter.findData(alt)
+        self.f_unter.setCurrentIndex(i if i >= 0 else 0)
+        self.f_unter.setEnabled(bool(kat))
+
+    def _kategorie_geaendert(self) -> None:
+        if self._sperre:
+            return
+        self._sperre = True
+        self.zustand.filter.unterkategorie = ""
+        self._unter_fuellen()
+        self._sperre = False
+        self._filter_geaendert()
+
     def zeige(self, schluessel: str) -> None:
         self.nav_knoepfe[schluessel].setChecked(True)
         self.stapel.setCurrentWidget(self.seiten[schluessel])
@@ -149,6 +217,7 @@ class Hauptfenster(QMainWindow):
         i = self.f_jahr.findData(alt)
         self.f_jahr.setCurrentIndex(i if i >= 0 else 0)
         self._monate_fuellen()
+        self._unter_fuellen()
         self._sperre = False
         self._filter_uebernehmen()
 
@@ -181,8 +250,9 @@ class Hauptfenster(QMainWindow):
         Änderung die Seiten benachrichtigen (z. B. wenn nach einem Löschen der
         gewählte Monat nicht mehr existiert)."""
         f = self.zustand.filter
+        kat = self.f_kategorie.currentData() or ""
         neu = (self.f_jahr.currentData() or "alle", self.f_monat.currentData() or "alle",
-               self.f_kategorie.currentData() or "")
-        if neu != (f.jahr, f.monat, f.kategorie):
-            f.jahr, f.monat, f.kategorie = neu
+               kat, (self.f_unter.currentData() or "") if kat else "")
+        if neu != (f.jahr, f.monat, f.kategorie, f.unterkategorie):
+            f.jahr, f.monat, f.kategorie, f.unterkategorie = neu
             self.zustand.filter_geaendert.emit()

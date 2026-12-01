@@ -6,7 +6,7 @@
 ; * Die Daten (Umsätze, gelernte Regeln) liegen getrennt in
 ;   %APPDATA%\Finance-Tool und bleiben bei Updates und Deinstallation erhalten.
 ;
-; Aufruf:  ISCC.exe /DAppVersion=2.1.0 /DQuelle=<Pfad zu dist\Finance-Tool> installer.iss
+; Aufruf:  ISCC.exe /DAppVersion=2.2.0 /DQuelle=<Pfad zu dist\Finance-Tool> installer.iss
 
 #define AppName "Finance-Tool"
 #ifndef AppVersion
