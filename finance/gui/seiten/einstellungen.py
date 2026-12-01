@@ -196,8 +196,10 @@ class Einstellungen(Seite):
                 while eintrag.layout().count():
                     kind = eintrag.layout().takeAt(0).widget()
                     if kind is not None:
+                        kind.hide()
                         kind.deleteLater()
             elif w is not None:
+                w.hide()
                 w.deleteLater()
         konten = service.eigene_konten()
         if not konten:

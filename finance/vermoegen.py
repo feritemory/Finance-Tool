@@ -278,7 +278,7 @@ def _staende_je_konto() -> dict[int, list[tuple[date, float]]]:
         if k["aus_umsaetzen"]:
             if umsaetze is None:
                 umsaetze = storage.load_dataframe(aufteilen=False)
-            anker = [s for s in eigene if s["quelle"] in ("import", "manuell", "datei")]
+            anker = eigene                # Import, Bankabruf, Datei oder manuell
             ergebnis[k["id"]] = _giro_staende(anker, umsaetze)
         else:
             ergebnis[k["id"]] = [(date.fromisoformat(s["datum"]), float(s["saldo"]))

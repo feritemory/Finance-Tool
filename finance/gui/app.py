@@ -176,6 +176,23 @@ def selbsttest(bericht_pfad: str) -> int:
         fenster.zeige("vermoegen")
         QCoreApplication.processEvents()
 
+        from .. import geheim
+        from ..banking import enablebanking
+        probe = b"Selbsttest \x00\xff geheim"
+        gesch = geheim.schuetzen(probe)
+        pruefe("Geheimnisse geschützt speichern",
+               geheim.lesen(gesch) == probe and gesch.split(":")[0] in ("dpapi", "klar"),
+               gesch.split(":")[0])
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption())
+        pruefe("Bankabruf: Signatur (cryptography eingebunden)",
+               enablebanking.jwt_erzeugen("selbsttest", pem).count(".") == 2)
+        import requests  # noqa: F401 – muss im Programm enthalten sein
+        pruefe("Bankabruf: HTTP-Bibliothek eingebunden", True)
+
         from . import theme
         fenster.darstellung_anwenden("dunkel")
         QCoreApplication.processEvents()

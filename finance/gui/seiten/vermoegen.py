@@ -20,6 +20,7 @@ from ...vermoegen import ARTEN
 from .. import theme
 from ..charts import Gestapelt
 from ..widgets import Aufklapper, Karte, KpiReihe, Seite, euro, label
+from .bankabruf import BankabrufKarte
 
 QUELLEN = {"manuell": "manuell", "datei": "aus Datei", "import": "aus Umsatz-Import"}
 
@@ -202,6 +203,10 @@ class Vermoegen(Seite):
         self.k_konten.v.addLayout(self.liste)
         self.hinzufuegen(self.k_konten, 20)
 
+        self.k_abruf = BankabrufKarte(zustand)
+        self.k_abruf.geaendert.connect(lambda _t: self.als_veraltet_markieren())
+        self.hinzufuegen(self.k_abruf, 20)
+
         k = Karte("Vermögen im Zeitverlauf")
         k.add(label("Kontostände jeweils zum Monatsende; zwischen zwei Einträgen gilt der "
                     "letzte bekannte Stand.", "Hinweis", umbruch=True))
@@ -233,8 +238,10 @@ class Vermoegen(Seite):
         while self.liste.count():
             w = self.liste.takeAt(0).widget()
             if w:
+                w.hide()                      # sofort weg, gelöscht wird später
                 w.deleteLater()
         konten = d["konten"]
+        self.k_abruf.aktualisieren(konten)
         self.leer.setVisible(not konten)
         for i, k in enumerate(konten):
             self._konto_zeile(i, k)

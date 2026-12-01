@@ -98,6 +98,27 @@ CREATE TABLE IF NOT EXISTS kontostaende (
     PRIMARY KEY (konto_id, datum)
 );
 
+-- Automatischer Bankabruf (PSD2 über Enable Banking): Freigaben je Bank und
+-- die dabei freigegebenen Konten samt Zuordnung zu einem Vermögens-Konto.
+CREATE TABLE IF NOT EXISTS bank_sitzungen (
+    session_id  TEXT PRIMARY KEY,
+    bank        TEXT NOT NULL,
+    land        TEXT NOT NULL,
+    gueltig_bis TEXT,
+    erstellt    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS bank_konten (
+    uid        TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    bank       TEXT,
+    name       TEXT,
+    iban       TEXT,
+    waehrung   TEXT,
+    konto_id   INTEGER,                 -- Vermögens-Konto (NULL = nicht verwenden)
+    zuletzt    TEXT,                    -- letzter erfolgreicher Abruf
+    fehler     TEXT DEFAULT ''
+);
+
 -- Programmeinstellungen (z. B. Darstellung hell/dunkel).
 CREATE TABLE IF NOT EXISTS einstellungen (
     schluessel TEXT PRIMARY KEY,
@@ -112,7 +133,8 @@ CREATE TABLE IF NOT EXISTS einstellungen (
 #   1 = Version 2.0 (implizit 0 bei älteren Datenbanken)
 #   2 = Version 2.1: Kategorie "Bargeld", eigene Konten / Umbuchungen
 #   3 = Version 2.2: Unterkategorien, Aufteilungen, Vermögen, Einstellungen
-DB_VERSION = 3
+#   4 = Version 2.3: automatischer Bankabruf (Enable Banking)
+DB_VERSION = 4
 
 # Datenbanken, die in diesem Programmlauf schon geprüft/migriert wurden.
 _gepruefte_dbs: set[str] = set()
@@ -374,8 +396,42 @@ def get_learned() -> dict[str, str]:
                 for r in conn.execute("SELECT merchant_key, category FROM merchant_rules")}
 
 
-def add_transactions(transactions: list[Transaction]) -> tuple[int, int]:
+def _nur_neue(conn: sqlite3.Connection, transactions: list[Transaction]) -> list[Transaction]:
+    """Abgleich über Datum + Betrag statt über den Text.
+
+    Bankabruf (PSD2) und CSV-Export beschreiben denselben Umsatz mit
+    unterschiedlichen Texten – ein Text-Vergleich fände die Doppelung nicht.
+    Je (Datum, Betrag) werden daher nur so viele Umsätze übernommen, wie über
+    die bereits gespeicherten hinaus in der Lieferung stecken. Zwei echte
+    gleich hohe Zahlungen am selben Tag bleiben so beide erhalten.
+    """
+    vorhanden: dict[tuple[str, float], int] = {}
+    for d, a, n in conn.execute(
+            "SELECT date, ROUND(amount, 2), COUNT(*) FROM transactions GROUP BY 1, 2"):
+        vorhanden[(d, round(a, 2))] = n
+    neu = []
+    for t in transactions:
+        k = (t.date.isoformat(), round(t.amount, 2))
+        if vorhanden.get(k, 0) > 0:
+            vorhanden[k] -= 1                  # entspricht einem vorhandenen Umsatz
+        else:
+            neu.append(t)
+    return neu
+
+
+def hat_bankabruf_umsaetze() -> bool:
+    init_db()
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT 1 FROM transactions WHERE source LIKE 'bank:%' LIMIT 1").fetchone() is not None
+
+
+def add_transactions(transactions: list[Transaction],
+                     abgleich: bool = False) -> tuple[int, int]:
     """Fügt Umsätze hinzu, überspringt Duplikate. Rückgabe: (neu, übersprungen).
+
+    ``abgleich``: zusätzlich über Datum + Betrag abgleichen (siehe _nur_neue) –
+    nötig, sobald Umsätze sowohl per Bankabruf als auch per CSV kommen.
 
     Selbstheilend: Ist ein Umsatz bereits vorhanden, aber BIC/IBAN fehlten
     (z. B. aus einem älteren Import), werden sie nachgetragen – so werden
@@ -388,6 +444,10 @@ def add_transactions(transactions: list[Transaction]) -> tuple[int, int]:
     with _connect() as conn:
         eigene = _eigene_ibans(conn)
         gelernt_sub = _gelernte_subs(conn)
+        if abgleich:
+            neue = _nur_neue(conn, transactions)
+            skipped += len(transactions) - len(neue)
+            transactions = neue
         for t in transactions:
             category = categorize(t.counterparty, t.description, t.booking_text,
                                   t.amount, t.iban, t.bic, learned, model,
@@ -710,6 +770,7 @@ def konto_setzen_feld(konto_id: int, feld: str, wert) -> None:
 
 def konto_loeschen(konto_id: int) -> None:
     with _connect() as conn:
+        conn.execute("UPDATE bank_konten SET konto_id=NULL WHERE konto_id=?", (konto_id,))
         conn.execute("DELETE FROM kontostaende WHERE konto_id=?", (konto_id,))
         conn.execute("DELETE FROM konten WHERE id=?", (konto_id,))
 
@@ -737,6 +798,65 @@ def kontostaende_setzen(konto_id: int, staende: list[tuple[date, float]],
                 "quelle=excluded.quelle",
                 (konto_id, datum.isoformat(), round(float(saldo), 2), quelle))
     return len(staende)
+
+
+def bank_sitzung_speichern(session_id: str, bank: str, land: str, gueltig_bis: str,
+                           konten: list[dict]) -> None:
+    """Speichert eine Bank-Freigabe samt Konten (vorhandene Zuordnungen bleiben)."""
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO bank_sitzungen (session_id, bank, land, gueltig_bis) VALUES (?,?,?,?) "
+            "ON CONFLICT(session_id) DO UPDATE SET gueltig_bis=excluded.gueltig_bis",
+            (session_id, bank, land, gueltig_bis))
+        for k in konten:
+            conn.execute(
+                "INSERT INTO bank_konten (uid, session_id, bank, name, iban, waehrung, konto_id) "
+                "VALUES (?,?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET "
+                "session_id=excluded.session_id, name=excluded.name, iban=excluded.iban, "
+                "fehler=''",
+                (k["uid"], session_id, bank, k.get("name", ""), normalisieren(k.get("iban")),
+                 k.get("waehrung", ""), k.get("konto_id")))
+
+
+def bank_sitzungen() -> list[dict]:
+    init_db()
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT session_id, bank, land, gueltig_bis, erstellt FROM bank_sitzungen "
+            "ORDER BY erstellt")]
+
+
+def bank_sitzung_loeschen(session_id: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM bank_konten WHERE session_id=?", (session_id,))
+        conn.execute("DELETE FROM bank_sitzungen WHERE session_id=?", (session_id,))
+
+
+def bank_konten() -> list[dict]:
+    init_db()
+    with _connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT b.uid, b.session_id, b.bank, b.name, b.iban, b.waehrung, b.konto_id, "
+            "b.zuletzt, b.fehler, s.gueltig_bis FROM bank_konten b "
+            "LEFT JOIN bank_sitzungen s ON s.session_id = b.session_id ORDER BY b.bank, b.name")]
+
+
+def bank_konto_zuordnen(uid: str, konto_id: int | None) -> None:
+    with _connect() as conn:
+        if konto_id is not None:              # ein Vermögens-Konto nur einmal verknüpfen
+            conn.execute("UPDATE bank_konten SET konto_id=NULL WHERE konto_id=? AND uid!=?",
+                         (konto_id, uid))
+        conn.execute("UPDATE bank_konten SET konto_id=? WHERE uid=?", (konto_id, uid))
+
+
+def bank_konto_status(uid: str, zuletzt: str | None, fehler: str = "") -> None:
+    with _connect() as conn:
+        if zuletzt:
+            conn.execute("UPDATE bank_konten SET zuletzt=?, fehler='' WHERE uid=?",
+                         (zuletzt, uid))
+        else:
+            conn.execute("UPDATE bank_konten SET fehler=? WHERE uid=?", (fehler, uid))
 
 
 def kontostand_loeschen(konto_id: int, datum: date) -> None:

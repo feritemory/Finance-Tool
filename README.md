@@ -50,8 +50,8 @@ und deine Fixkosten-Häkchen; die aktuelle Datenbank wird vorher gesichert.
 | **Übersicht** | **Frei verfügbar** im laufenden Monat, Summen im Zeitraum und **Durchschnitt pro Monat** (Ø Einnahmen, Ø Ausgaben, davon Fixkosten, Ø Sparen – gemittelt nur über vollständige Monate). Einnahmen/Ausgaben/Sparen als Balken nebeneinander, Saldo-Verlauf, Ausgaben je Kategorie (Klick → Unterkategorien), Kategorien im Zeitverlauf. Auflösung täglich / monatlich / jährlich. |
 | **Fixkosten** | Wiederkehrende Zahlungen mit Rhythmus (monatlich, vierteljährlich …), umgerechnet auf einen Monatsbetrag; feste Sparbeträge getrennt. |
 | **Transaktionen** | Alle Umsätze, durchsuch- und sortierbar. Kategorie und Unterkategorie per Klick ändern, Fixkosten per Häkchen, Buchungen **aufteilen** (Rechtsklick). |
-| **Vermögen** | Kontostände von Girokonto, Tagesgeld, Depot & Co., Gesamtvermögen und Verlauf. |
-| **Import** | CSV-/CAMT-Dateien per Drag & Drop oder Dateiauswahl; optional automatischer Abruf per PSD2. |
+| **Vermögen** | Kontostände von Girokonto, Tagesgeld, Depot & Co., Gesamtvermögen und Verlauf; **automatischer Abruf** von der Bank. |
+| **Import** | CSV-/CAMT-Dateien per Drag & Drop oder Dateiauswahl (alternativ: automatischer Abruf, siehe Vermögen). |
 | **Einstellungen** | Hell/Dunkel, eigene Konten (z. B. Tagesgeld) hinterlegen, lernendes Modell trainieren, Regeln bearbeiten, Demo-Daten, Export für Excel, Datenbank übernehmen. |
 
 Links in der Seitenleiste filterst du nach **Jahr, Monat, Kategorie und
@@ -109,6 +109,50 @@ Gesamtvermögen und seinen Verlauf (jeweils zum Monatsende).
 
 Exportformate der Apps ändern sich gelegentlich. Klappt das Einlesen nicht,
 funktioniert *Stand eintragen* immer.
+
+### Automatischer Abruf (Consorsbank, Revolut u. a.)
+
+Kontostände – und beim Girokonto auch die Umsätze – kommen direkt von der Bank,
+über die gesetzliche PSD2-Schnittstelle. Das Programm nutzt dafür den
+regulierten Dienst **Enable Banking**, der für die private Nutzung mit den
+eigenen Konten kostenlos ist. (GoCardless, früher Nordigen, nimmt seit 2025
+keine neuen Nutzer mehr an und wurde entfernt.)
+
+**Einmalig einrichten** (Vermögen → Automatischer Abruf → *Einrichten …*):
+
+1. Bei [Enable Banking](https://enablebanking.com/) registrieren und im
+   Kontrollzentrum eine Anwendung anlegen (Umgebung *Production*).
+2. Als Rücksprungadresse (Redirect URL) `https://localhost/finance-tool`
+   eintragen. Der Browser lädt dabei eine Schlüsseldatei (`.pem`) herunter –
+   ihr Dateiname ist die Anwendungs-ID.
+3. Die Anwendung aktivieren, indem du deine eigenen Konten verknüpfst.
+4. Im Programm Anwendungs-ID und Schlüsseldatei angeben. Der Schlüssel wird
+   mit der Windows-Datenschutz-API verschlüsselt gespeichert; die Datei im
+   Download-Ordner kannst du danach löschen.
+
+**Bank verbinden:** *Bank verbinden …* → Bank wählen → *Im Browser anmelden* →
+bei der Bank einloggen und freigeben. Danach landet der Browser auf einer Seite,
+die nicht lädt – das ist richtig. Die komplette Adresse aus der Adresszeile
+kopieren und im Programm einfügen. Anschließend jedes Bankkonto einem Konto der
+Vermögensübersicht zuordnen (gleiche IBAN wird automatisch erkannt).
+
+**Abruf:** *Jetzt abrufen* oder automatisch beim Programmstart, höchstens alle
+6 Stunden (Banken erlauben ohne dein Zutun 4 Abrufe pro Tag). Umsätze des
+Girokontos werden mit bereits per CSV importierten abgeglichen (Datum +
+Betrag), es entsteht nichts doppelt. Vorgemerkte Umsätze kommen erst, wenn sie
+gebucht sind.
+
+**Gut zu wissen:**
+
+- Die Freigabe läuft je nach Bank nach 90–180 Tagen ab (gesetzlich
+  vorgeschrieben). Das Programm zeigt das Ablaufdatum an; *Erneuern* startet
+  die Freigabe neu.
+- Echtzeit im strengen Sinn gibt es über PSD2 nicht: Abgerufen wird beim
+  Start und auf Knopfdruck.
+- **Trade Republic:** Das Depot ist über PSD2 nicht abrufbar, und es gibt keine
+  offizielle Schnittstelle. Den Depotwert daher per *Stand eintragen*
+  pflegen. (Inoffizielle Zugänge, die die App nachbauen, verstoßen
+  vermutlich gegen die AGB und sind bewusst nicht eingebaut.)
 
 ### Dunkelmodus
 
@@ -237,6 +281,9 @@ Finance-Tool/
 │   ├── categorize.py         # Regeln + gelernte Händler + Lernmodell
 │   ├── analytics.py          # Auswertungen, Fixkosten-Erkennung
 │   ├── storage.py            # SQLite-Datenbank (inkl. Migration bei Updates)
+│   ├── bankabruf.py          # automatischer Abruf (Ablauf, Zuordnung, Abgleich)
+│   ├── banking/enablebanking.py  # PSD2-Schnittstelle von Enable Banking
+│   ├── geheim.py             # Schlüssel verschlüsselt speichern (Windows DPAPI)
 │   ├── iban.py               # IBAN prüfen und formatieren
 │   ├── unterkategorien.py    # Unterkategorien zuordnen
 │   ├── vermoegen.py          # Konten, Kontostände, Datei-Import

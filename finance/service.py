@@ -13,7 +13,8 @@ from datetime import date
 
 import pandas as pd
 
-from . import analytics, ml, paths, sampledata, storage, unterkategorien, vermoegen
+from . import (analytics, bankabruf, ml, paths, sampledata, storage, unterkategorien,
+               vermoegen)
 from .analytics import OHNE_UNTERKATEGORIE
 from .categories import CATEGORIES, CATEGORY_NAMES, DIAGRAMM_REIHENFOLGE, UMBUCHUNG
 from .iban import formatieren
@@ -309,12 +310,15 @@ class ImportErgebnis:
 
 def importieren(dateien: list[str]) -> ImportErgebnis:
     erg = ImportErgebnis()
+    # Kommen Umsätze auch per Bankabruf, über Datum + Betrag abgleichen –
+    # der CSV-Text unterscheidet sich vom Text der Bankschnittstelle.
+    abgleich = storage.hat_bankabruf_umsaetze()
     for pfad in dateien:
         name = os.path.basename(pfad)
         try:
             with open(pfad, "rb") as fh:
                 txs = parse_file(name, fh.read())
-            n, s = storage.add_transactions(txs)
+            n, s = storage.add_transactions(txs, abgleich=abgleich)
             erg.neu += n
             erg.duplikate += s
             erg.gelesen += len(txs)
@@ -334,14 +338,6 @@ def importieren(dateien: list[str]) -> ImportErgebnis:
     except Exception as exc:  # noqa: BLE001
         erg.diagnose.append(f"Nachbereitung übersprungen: {exc}")
     return erg
-
-
-def psd2_import(transaktionen_liste) -> int:
-    """Speichert über PSD2 abgerufene Umsätze und bereitet sie nach."""
-    neu, _ = storage.add_transactions(transaktionen_liste)
-    storage.recategorize_all()
-    fixkosten_neu_bewerten()
-    return neu
 
 
 # ---------------------------------------------------------------------------
@@ -524,3 +520,33 @@ def kontostaende_uebernehmen(konto_id: int, ergebnis: vermoegen.DateiErgebnis) -
         raise ValueError("Die Datei enthielt keine verwertbaren Kontostände.")
     von, bis = ergebnis.staende[0][0], ergebnis.staende[-1][0]
     return f"{n} Kontostände übernommen ({von:%d.%m.%Y} – {bis:%d.%m.%Y})."
+
+
+# ---------------------------------------------------------------------------
+# Automatischer Bankabruf (Enable Banking)
+# ---------------------------------------------------------------------------
+
+def bank_status() -> dict:
+    return bankabruf.status()
+
+
+def bank_einrichten(app_id: str, schluessel_pfad: str, rueckadresse: str = "") -> str:
+    with open(schluessel_pfad, "rb") as fh:
+        pem = fh.read()
+    bankabruf.einrichten(app_id, pem, rueckadresse)
+    return ("Bankabruf eingerichtet. Verbinde jetzt deine Banken – die Schlüsseldatei "
+            "ist verschlüsselt gespeichert und kann im Download-Ordner gelöscht werden.")
+
+
+def bank_abrufen() -> str:
+    erg = bankabruf.abrufen()
+    if erg.umsaetze_neu:
+        fixkosten_neu_bewerten()
+    return erg.meldung
+
+
+def bank_abrufen_wenn_faellig() -> str:
+    """Beim Programmstart: nur wenn eingerichtet und der letzte Abruf ≥ 6 h her ist."""
+    if not bankabruf.faellig():
+        return ""
+    return "Bankabruf: " + bank_abrufen()

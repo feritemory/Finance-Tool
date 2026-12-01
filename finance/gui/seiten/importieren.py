@@ -1,17 +1,15 @@
-"""Seite „Import": Kontoauszüge einlesen (Datei oder optional per PSD2)."""
+"""Seite „Import": Kontoauszüge aus Dateien einlesen."""
 
 from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from ... import service
-from ..widgets import (Aufklapper, Karte, Meldung, Seite, im_hintergrund, label,
-                       neu_polieren)
+from ..widgets import Karte, Meldung, Seite, im_hintergrund, label, neu_polieren
 
 ENDUNGEN = (".csv", ".xml")
 
@@ -137,72 +135,13 @@ class Importieren(Seite):
         self._dateien_setzen([])
         self.zustand.daten_geaendert.emit()
 
-    # --- PSD2 (optional) --------------------------------------------------
+    # --- Hinweis auf den automatischen Abruf ------------------------------
     def _psd2_karte(self) -> QWidget:
-        k = Karte("Automatischer Kontoabruf (PSD2) – optional")
-        inhalt = QWidget()
-        v = QVBoxLayout(inhalt)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.addWidget(label(
-            "Über die kostenlose Schnittstelle <b>GoCardless Bank Account Data</b> "
-            "lassen sich Umsätze direkt von der Consorsbank abrufen. Dafür brauchst "
-            "du ein kostenloses Konto bei GoCardless (Secret ID und Secret Key). "
-            "Die Freigabe gilt jeweils 90 Tage.", "Hinweis", umbruch=True))
-        felder = QHBoxLayout()
-        self.psd2_id = QLineEdit()
-        self.psd2_id.setPlaceholderText("Secret ID")
-        self.psd2_key = QLineEdit()
-        self.psd2_key.setPlaceholderText("Secret Key")
-        self.psd2_key.setEchoMode(QLineEdit.EchoMode.Password)
-        felder.addWidget(self.psd2_id)
-        felder.addWidget(self.psd2_key)
-        v.addLayout(felder)
-        knoepfe = QHBoxLayout()
-        self.psd2_link = QPushButton("1) Bank-Login öffnen")
-        self.psd2_link.clicked.connect(self._psd2_login)
-        self.psd2_abruf = QPushButton("2) Umsätze abrufen")
-        self.psd2_abruf.setEnabled(False)
-        self.psd2_abruf.clicked.connect(self._psd2_abrufen)
-        knoepfe.addWidget(self.psd2_link)
-        knoepfe.addWidget(self.psd2_abruf)
-        knoepfe.addStretch(1)
-        v.addLayout(knoepfe)
-        k.add(Aufklapper("Einrichten", inhalt))
-        self._anfrage_id = ""
+        k = Karte("Automatischer Abruf statt CSV")
+        k.add(label(
+            "Kontostände und Umsätze lassen sich auch direkt von der Bank abrufen "
+            "(Consorsbank, Revolut u. a., über die PSD2-Schnittstelle von Enable Banking). "
+            "Einrichten unter <b>Vermögen → Automatischer Abruf</b>. Per CSV "
+            "importierte und abgerufene Umsätze werden dabei abgeglichen, es entstehen "
+            "keine Doppelungen.", "Hinweis", umbruch=True))
         return k
-
-    def _client(self):
-        from ...banking.gocardless import GoCardlessClient
-        return GoCardlessClient(self.psd2_id.text().strip() or None,
-                                self.psd2_key.text().strip() or None)
-
-    def _psd2_login(self) -> None:
-        def los():
-            return self._client().create_requisition()
-
-        def fertig(req):
-            self._anfrage_id = req["id"]
-            self.psd2_abruf.setEnabled(True)
-            QDesktopServices.openUrl(QUrl(req["link"]))
-            self.zustand.melden("Bank-Login im Browser geöffnet. Nach der Freigabe "
-                                "„Umsätze abrufen“ klicken.")
-
-        im_hintergrund(los, fertig=fertig, knopf=self.psd2_link,
-                       fehler=lambda t: self.zustand.melden(f"PSD2: {t}", True))
-
-    def _psd2_abrufen(self) -> None:
-        anfrage = self._anfrage_id
-
-        def los():
-            c = self._client()
-            konten = c.list_accounts(anfrage)
-            if not konten:
-                raise RuntimeError("Noch kein Konto freigegeben – Bank-Login abgeschlossen?")
-            return sum(service.psd2_import(c.get_transactions(k)) for k in konten)
-
-        def fertig(n):
-            self.zustand.melden(f"{n} Umsätze per PSD2 abgerufen und importiert.")
-            self.zustand.daten_geaendert.emit()
-
-        im_hintergrund(los, fertig=fertig, knopf=self.psd2_abruf,
-                       fehler=lambda t: self.zustand.melden(f"PSD2: {t}", True))

@@ -12,5 +12,6 @@ PyYAML==6.0.3
 scikit-learn==1.9.1
 joblib==1.6.0
 
-# Optional: automatischer Kontoabruf per PSD2 (GoCardless)
+# Automatischer Kontoabruf per PSD2 (Enable Banking): HTTP + Signatur (RS256)
 requests==2.34.2
+cryptography==50.0.2

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QFrame,
                                QHBoxLayout, QMainWindow, QPushButton,
@@ -67,6 +67,8 @@ class Hauptfenster(QMainWindow):
         self.zustand.darstellung_geaendert.connect(self.darstellung_anwenden)
         self.zustand.filter_anfordern.connect(self.filter_setzen)
         self._stammdaten_laden()
+        # Automatischer Bankabruf beim Start (nur wenn eingerichtet und fällig).
+        QTimer.singleShot(1500, self._bankabruf_beim_start)
         # "Wie Windows": Umschalten im System sofort übernehmen.
         try:
             QApplication.styleHints().colorSchemeChanged.connect(self._system_wechsel)
@@ -148,6 +150,17 @@ class Hauptfenster(QMainWindow):
         return leiste
 
     # ------------------------------------------------------------------
+    def _bankabruf_beim_start(self) -> None:
+        from .widgets import im_hintergrund
+
+        def fertig(text: str) -> None:
+            if text:
+                self.zustand.melden(text, "Probleme" in text)
+                self.zustand.daten_geaendert.emit()
+
+        im_hintergrund(service.bank_abrufen_wenn_faellig, fertig=fertig,
+                       fehler=lambda t: self.zustand.melden(f"Bankabruf: {t}", True))
+
     def _marke_faerben(self) -> None:
         self.marke.setText(f'<span style="color:{theme.AKZENT}">◧</span>&nbsp; Finance-Tool')
 
