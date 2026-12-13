@@ -228,3 +228,67 @@ def test_gleiche_umsaetze_am_selben_tag_bleiben_erhalten():
     storage.add_transactions([t("CSV 1")])
     neu, uebersprungen = storage.add_transactions([t("API a"), t("API b")], abgleich=True)
     assert (neu, uebersprungen) == (1, 1)                  # zweiter Kaffee ist echt
+
+
+# --- Abgleich Bankabruf ↔ CSV (Fixkosten-Problem aus dem echten Betrieb) -----
+
+def _api_kopie(consors_csv, tage=1):
+    """Dieselben Umsätze, wie die Bankschnittstelle sie liefert: anderes
+    Buchungsdatum, andere Schreibweise, keine BIC."""
+    from finance.importer import parse_file
+    kopie = []
+    for t in parse_file("u.csv", open(consors_csv, "rb").read()):
+        t.date += timedelta(days=tage)
+        t.source, t.bic = "bank:Consorsbank", ""
+        t.counterparty, t.description = t.counterparty.upper(), "SEPA " + t.description[:20]
+        kopie.append(t)
+    return kopie
+
+
+def test_verschobenes_buchungsdatum_ergibt_keine_doppelung(consors_csv):
+    from finance import analytics
+    service.importieren([consors_csv])
+    vorher = analytics.monthly_fixed_costs(storage.load_dataframe())
+    neu, _ = storage.add_transactions(_api_kopie(consors_csv), abgleich=True)
+    assert neu == 0
+    assert analytics.monthly_fixed_costs(storage.load_dataframe()) == pytest.approx(vorher)
+
+
+def test_vorhandene_doppelungen_werden_beim_update_bereinigt(consors_csv):
+    import sqlite3
+
+    from finance import analytics, paths
+    service.importieren([consors_csv])
+    anzahl = storage.count()
+    vorher = analytics.monthly_fixed_costs(storage.load_dataframe())
+    storage.add_transactions(_api_kopie(consors_csv))          # alter Stand: ohne Abgleich
+    assert storage.count() == 2 * anzahl
+    assert analytics.monthly_fixed_costs(storage.load_dataframe()) < vorher / 2
+    with sqlite3.connect(str(paths.db_path())) as conn:
+        conn.execute("PRAGMA user_version = 4")
+    storage._gepruefte_dbs.clear()                             # = Update + Neustart
+    df = storage.load_dataframe()
+    assert storage.count() == anzahl
+    assert set(df["source"]) == {"Umsatzuebersicht_000000000.csv"}   # Datei-Umsätze bleiben
+    assert analytics.monthly_fixed_costs(df) == pytest.approx(vorher)
+
+
+def test_echte_gleiche_betraege_ausserhalb_der_csv_bleiben(consors_csv):
+    from finance.importer import Transaction
+    service.importieren([consors_csv])                         # CSV endet am 30.06.
+    abhebung = Transaction(date(2026, 7, 2), None, -50.0, "EUR", "TRANSACT", "",
+                           "Bargeld", "", "bank:Consorsbank")
+    neu, _ = storage.add_transactions([abhebung], abgleich=True)
+    assert neu == 1                                            # keine Verwechslung
+    assert storage.doppelte_bereinigen() == 0
+
+
+def test_spar_ueberweisung_ohne_bic_wird_erkannt():
+    from finance.importer import Transaction
+    from finance.merchants import bic_aus_iban
+    assert bic_aus_iban("DE00 1001 2345 0000 0000 03").startswith("TRBKDEBB")
+    assert bic_aus_iban("LT00 3250 0000 0000 0001").startswith("REVOLT21")
+    t = Transaction(date(2026, 7, 1), None, -800.0, "EUR", "MAX BEISPIEL",
+                    "DE00100123450000000003", "Dauerauftrag", "", "bank:Consorsbank")
+    storage.add_transactions([t])
+    assert storage.load_dataframe().iloc[0]["category"] == "Überweisung an Sparkonten"

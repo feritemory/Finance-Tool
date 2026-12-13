@@ -109,6 +109,28 @@ def categorize(counterparty: str, description: str, booking_text: str,
     return UNCATEGORIZED
 
 
+def stichwort_ergaenzen(kategorie: str, stichwort: str) -> bool:
+    """Fügt in der Regeldatei des Benutzers einer vorhandenen Kategorie ein
+    Stichwort hinzu (Text-Einfügung, Kommentare bleiben erhalten)."""
+    ziel = paths.rules_path()
+    try:
+        text = ziel.read_text(encoding="utf-8")
+        daten = yaml.safe_load(text) or {}
+    except (OSError, yaml.YAMLError):
+        return False
+    werte = [str(k).lower() for k in (daten.get(kategorie) or [])] \
+        if isinstance(daten, dict) else []
+    if not isinstance(daten, dict) or kategorie not in daten or stichwort in werte:
+        return False
+    zeilen = text.splitlines(keepends=True)
+    for i, z in enumerate(zeilen):
+        if z.rstrip() == f"{kategorie}:":
+            zeilen.insert(i + 1, f"  - {stichwort}\n")
+            ziel.write_text("".join(zeilen), encoding="utf-8")
+            return True
+    return False
+
+
 def regeln_ergaenzen(kategorien: list[str]) -> list[str]:
     """Ergänzt die Regeldatei des Benutzers um neu eingeführte Kategorien.
 

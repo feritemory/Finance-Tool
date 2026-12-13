@@ -188,6 +188,7 @@ def trennen(session_id: str) -> None:
 class AbrufErgebnis:
     salden: int = 0
     umsaetze_neu: int = 0
+    bereinigt: int = 0
     fehler: list[str] = field(default_factory=list)
 
     @property
@@ -198,6 +199,8 @@ class AbrufErgebnis:
                          "aktualisiert")
         if self.umsaetze_neu:
             teile.append(f"{self.umsaetze_neu} neue Umsätze")
+        if self.bereinigt:
+            teile.append(f"{self.bereinigt} doppelte Umsätze entfernt")
         text = ", ".join(teile) or "Keine neuen Daten"
         if self.fehler:
             text += ". Probleme: " + " · ".join(self.fehler)
@@ -247,7 +250,8 @@ def abrufen(jetzt: datetime | None = None) -> AbrufErgebnis:
             storage.bank_konto_status(bk["uid"], None, str(exc))
             erg.fehler.append(f"{name}: {exc}")
     storage.einstellung_setzen("eb_letzter_abruf", zeitpunkt)
-    if erg.umsaetze_neu:
+    erg.bereinigt = storage.doppelte_bereinigen()
+    if erg.umsaetze_neu or erg.bereinigt:
         storage.recategorize_all()
     return erg
 

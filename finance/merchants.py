@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 
 # BICs, die ein bestimmtes Konto eindeutig identifizieren (auch ohne Namen).
-KNOWN_BIC_PREFIXES = ("REVODEB2", "TRBKDEBB")
+KNOWN_BIC_PREFIXES = ("REVODEB2", "REVOLT21", "TRBKDEBB")
 
 # Füllwörter, die für die Händler-Identität irrelevant sind.
 _STOP = {
@@ -38,6 +38,24 @@ def _is_paypal(name: str) -> bool:
     return "paypal" in name.lower()
 
 
+# Bankleitzahlen/Bankcodes in der IBAN, an denen sich Spar-/Depotkonten auch
+# ohne BIC erkennen lassen (die Bankschnittstelle liefert die BIC oft nicht).
+_BIC_AUS_IBAN = {
+    ("DE", "10012345"): "TRBKDEBBXXX",     # Trade Republic Bank
+    ("DE", "10010178"): "REVODEB2XXX",     # Revolut Bank, Zweigniederlassung DE
+    ("LT", "32500"): "REVOLT21XXX",        # Revolut Bank UAB (Litauen)
+}
+
+
+def bic_aus_iban(iban: str) -> str:
+    s = re.sub(r"\s+", "", iban or "").upper()
+    if s.startswith("DE") and len(s) == 22:
+        return _BIC_AUS_IBAN.get(("DE", s[4:12]), "")
+    if s.startswith("LT") and len(s) == 20:
+        return _BIC_AUS_IBAN.get(("LT", s[4:9]), "")
+    return ""
+
+
 def merchant_key(counterparty: str, description: str = "",
                  booking_text: str = "", bic: str = "") -> str:
     """Stabiler Schlüssel zur Wiedererkennung eines Händlers/Kontos.
@@ -51,8 +69,8 @@ def merchant_key(counterparty: str, description: str = "",
 
     # Bei PayPal steht der echte Händler im Verwendungszweck, nicht im Empfänger.
     name = counterparty or ""
-    if _is_paypal(name) and description:
-        name = description
+    if (_is_paypal(name) or not name.strip()) and description:
+        name = description          # PayPal bzw. Bankschnittstelle ohne Empfängernamen
 
     s = name.lower()
     s = _NOISE.sub(" ", s)
@@ -70,7 +88,7 @@ def merchant_key(counterparty: str, description: str = "",
 def clean_name(counterparty: str, description: str = "", bic: str = "") -> str:
     """Lesbarer, gekürzter Händlername für Anzeige/Fixkostenliste."""
     b = (bic or "").upper().strip()
-    if b.startswith("REVODEB2"):
+    if b.startswith(("REVODEB2", "REVOLT21")):
         return "Revolut"
     if b.startswith("TRBKDEBB"):
         return "Trade Republic"

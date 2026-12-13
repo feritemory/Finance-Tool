@@ -7,16 +7,16 @@ import shutil
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
 from . import ml, paths, unterkategorien
 from .categories import BARGELD, CATEGORIES, UMBUCHUNG, UNCATEGORIZED
-from .categorize import categorize, regeln_ergaenzen
+from .categorize import categorize, regeln_ergaenzen, stichwort_ergaenzen
 from .iban import ist_gueltig, normalisieren
 from .importer import Transaction
-from .merchants import merchant_key
+from .merchants import bic_aus_iban, merchant_key
 
 
 def db_path() -> str:
@@ -134,7 +134,8 @@ CREATE TABLE IF NOT EXISTS einstellungen (
 #   2 = Version 2.1: Kategorie "Bargeld", eigene Konten / Umbuchungen
 #   3 = Version 2.2: Unterkategorien, Aufteilungen, Vermögen, Einstellungen
 #   4 = Version 2.3: automatischer Bankabruf (Enable Banking)
-DB_VERSION = 4
+#   5 = Version 2.3.1: Doppelungen Bankabruf/CSV bereinigen, BIC aus IBAN
+DB_VERSION = 5
 
 # Datenbanken, die in diesem Programmlauf schon geprüft/migriert wurden.
 _gepruefte_dbs: set[str] = set()
@@ -213,6 +214,22 @@ def _migrieren(conn: sqlite3.Connection, von: int) -> None:
         _migration_bargeld(conn)
     if von < 3:
         _unterkategorien_neu(conn)
+    if von < 5:
+        _bic_nachtragen(conn)
+        _doppelte_bereinigen(conn)
+        stichwort_ergaenzen("Überweisung an Sparkonten", "revolt21")
+
+
+def _bic_nachtragen(conn: sqlite3.Connection) -> int:
+    """Fehlende BIC aus der IBAN ableiten (Trade Republic, Revolut)."""
+    n = 0
+    for r in conn.execute("SELECT id, iban FROM transactions "
+                          "WHERE COALESCE(bic, '') IN ('', 'n/a')").fetchall():
+        bic = bic_aus_iban(r["iban"] or "")
+        if bic:
+            conn.execute("UPDATE transactions SET bic=? WHERE id=?", (bic, r["id"]))
+            n += 1
+    return n
 
 
 def _gelernte_subs(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
@@ -396,27 +413,98 @@ def get_learned() -> dict[str, str]:
                 for r in conn.execute("SELECT merchant_key, category FROM merchant_rules")}
 
 
-def _nur_neue(conn: sqlite3.Connection, transactions: list[Transaction]) -> list[Transaction]:
-    """Abgleich über Datum + Betrag statt über den Text.
+# Bankschnittstelle und CSV-Export nennen für denselben Umsatz teils ein um
+# einige Tage abweichendes Buchungsdatum (Wochenende, Valuta).
+ABGLEICH_TAGE = 4
 
-    Bankabruf (PSD2) und CSV-Export beschreiben denselben Umsatz mit
-    unterschiedlichen Texten – ein Text-Vergleich fände die Doppelung nicht.
-    Je (Datum, Betrag) werden daher nur so viele Umsätze übernommen, wie über
-    die bereits gespeicherten hinaus in der Lieferung stecken. Zwei echte
-    gleich hohe Zahlungen am selben Tag bleiben so beide erhalten.
+
+def _herkunft(source: str | None) -> str:
+    return "bank" if (source or "").startswith("bank:") else "datei"
+
+
+class _Abgleich:
+    """Ordnet Umsätze aus Bankabruf und Datei einander zu.
+
+    Gleicher Betrag und gleiches Datum → derselbe Umsatz. Bei abweichendem
+    Datum (± ABGLEICH_TAGE) nur, wenn er aus der jeweils ANDEREN Quelle stammt
+    und in deren abgedecktem Zeitraum liegt – so werden zwei echte, gleich hohe
+    Zahlungen (z. B. zweimal 50 € abgehoben) nicht verwechselt. Jeder Umsatz
+    wird höchstens einmal zugeordnet.
     """
-    vorhanden: dict[tuple[str, float], int] = {}
-    for d, a, n in conn.execute(
-            "SELECT date, ROUND(amount, 2), COUNT(*) FROM transactions GROUP BY 1, 2"):
-        vorhanden[(d, round(a, 2))] = n
-    neu = []
-    for t in transactions:
-        k = (t.date.isoformat(), round(t.amount, 2))
-        if vorhanden.get(k, 0) > 0:
-            vorhanden[k] -= 1                  # entspricht einem vorhandenen Umsatz
-        else:
-            neu.append(t)
-    return neu
+
+    def __init__(self, zeilen: list[tuple[int, date, float, str]]):
+        self.je_betrag: dict[float, list[list]] = {}
+        self.bereich: dict[str, tuple[date, date]] = {}
+        for tid, d, betrag, herkunft in zeilen:
+            self.je_betrag.setdefault(round(betrag, 2), []).append([tid, d, herkunft, False])
+            von, bis = self.bereich.get(herkunft, (d, d))
+            self.bereich[herkunft] = (min(von, d), max(bis, d))
+
+    def finden(self, d: date, betrag: float, herkunft: str) -> int | None:
+        kandidaten = [k for k in self.je_betrag.get(round(betrag, 2), []) if not k[3]]
+        genau = [k for k in kandidaten if k[1] == d]
+        if not genau:
+            andere = "datei" if herkunft == "bank" else "bank"
+            von, bis = self.bereich.get(andere, (None, None))
+            if von is None or not (von - timedelta(days=ABGLEICH_TAGE) <= d
+                                   <= bis + timedelta(days=ABGLEICH_TAGE)):
+                return None
+            genau = sorted((k for k in kandidaten if k[2] == andere
+                            and abs((k[1] - d).days) <= ABGLEICH_TAGE),
+                           key=lambda k: abs((k[1] - d).days))
+        if not genau:
+            return None
+        genau[0][3] = True
+        return genau[0][0]
+
+
+def _nur_neue(conn: sqlite3.Connection, transactions: list[Transaction]) -> list[Transaction]:
+    """Nur Umsätze, die noch nicht (aus der anderen Quelle) vorhanden sind –
+    Abgleich über Betrag + Datum statt über den Text (siehe _Abgleich)."""
+    abgleich = _Abgleich([(r[0], date.fromisoformat(r[1]), r[2], _herkunft(r[3]))
+                          for r in conn.execute(
+                              "SELECT id, date, amount, source FROM transactions")])
+    return [t for t in transactions
+            if abgleich.finden(t.date, t.amount, _herkunft(t.source)) is None]
+
+
+def _doppelte_bereinigen(conn: sqlite3.Connection) -> int:
+    """Entfernt per Bankabruf entstandene Doppelungen von Datei-Umsätzen.
+
+    Behalten wird der Datei-Umsatz (er trägt meist deine Korrekturen); war der
+    Bank-Umsatz manuell eingeordnet, wird diese Einordnung übernommen.
+    """
+    zeilen = conn.execute("SELECT * FROM transactions ORDER BY date, id").fetchall()
+    datei = [r for r in zeilen if _herkunft(r["source"]) == "datei"]
+    bank = [r for r in zeilen if _herkunft(r["source"]) == "bank"]
+    if not datei or not bank:
+        return 0
+    abgleich = _Abgleich([(r["id"], date.fromisoformat(r["date"]), r["amount"], "datei")
+                          for r in datei])
+    nach_id = {r["id"]: r for r in datei}
+    entfernt = 0
+    for b in bank:
+        d = date.fromisoformat(b["date"])
+        # Wie ein neu eingehender Bank-Umsatz gegen die Datei-Umsätze prüfen
+        treffer = abgleich.finden(d, b["amount"], "bank")
+        if treffer is None:
+            continue
+        if b["category_manual"] and not nach_id[treffer]["category_manual"]:
+            conn.execute("UPDATE transactions SET category=?, subcategory=?, "
+                         "category_manual=1, subcategory_manual=? WHERE id=?",
+                         (b["category"], b["subcategory"] or "",
+                          b["subcategory_manual"] or 0, treffer))
+        conn.execute("DELETE FROM aufteilungen WHERE tx_id=?", (b["id"],))
+        conn.execute("DELETE FROM transactions WHERE id=?", (b["id"],))
+        entfernt += 1
+    return entfernt
+
+
+def doppelte_bereinigen() -> int:
+    init_db()
+    with _connect() as conn:
+        _bic_nachtragen(conn)
+        return _doppelte_bereinigen(conn)
 
 
 def hat_bankabruf_umsaetze() -> bool:
@@ -444,6 +532,9 @@ def add_transactions(transactions: list[Transaction],
     with _connect() as conn:
         eigene = _eigene_ibans(conn)
         gelernt_sub = _gelernte_subs(conn)
+        for t in transactions:              # BIC aus IBAN, wenn die Quelle keine liefert
+            if not t.bic or t.bic == "n/a":
+                t.bic = bic_aus_iban(t.iban) or t.bic
         if abgleich:
             neue = _nur_neue(conn, transactions)
             skipped += len(transactions) - len(neue)

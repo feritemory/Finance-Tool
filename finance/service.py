@@ -333,6 +333,11 @@ def importieren(dateien: list[str]) -> ImportErgebnis:
             erg.fehler.append(f"{name}: {exc}")
             erg.diagnose.append(f"{name}: FEHLER – {exc}")
     try:
+        if abgleich:
+            n = storage.doppelte_bereinigen()
+            if n:
+                erg.diagnose.append(f"{n} doppelte Umsätze aus dem Bankabruf entfernt "
+                                    "(gleicher Umsatz wie in der Datei)")
         storage.recategorize_all()
         fixkosten_neu_bewerten()
     except Exception as exc:  # noqa: BLE001
@@ -540,7 +545,7 @@ def bank_einrichten(app_id: str, schluessel_pfad: str, rueckadresse: str = "") -
 
 def bank_abrufen() -> str:
     erg = bankabruf.abrufen()
-    if erg.umsaetze_neu:
+    if erg.umsaetze_neu or erg.bereinigt:
         fixkosten_neu_bewerten()
     return erg.meldung
 
